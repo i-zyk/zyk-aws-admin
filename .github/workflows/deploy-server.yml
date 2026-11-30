@@ -136,7 +136,7 @@ jobs:
           migrations_hash=$(git rev-parse HEAD:packages/db/prisma/migrations)
           sam deploy --config-env ci \
             --role-arn "$CFN_ROLE_ARN" \
-            --parameter-overrides "MigrationsHash=$migrations_hash" \
+            --parameter-overrides "MigrationsHash=$migrations_hash" "GoGatewayUrl=production" \
             --no-progressbar
 
       # 走完整条链路：Cloudflare Worker → API Gateway（签名）→ Lambda

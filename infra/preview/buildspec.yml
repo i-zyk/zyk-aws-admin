@@ -1,0 +1,54 @@
+version: 0.2
+
+env:
+  shell: bash
+
+phases:
+  install:
+    runtime-versions:
+      nodejs: 26
+    commands:
+      - npm install --global pnpm@12.18.0
+  pre_build:
+    commands:
+      - |
+        set -euo pipefail
+        [[ "$PREVIEW_PR" =~ ^[1-9][0-9]{0,9}$ ]]
+        [[ "$PREVIEW_REVISION" =~ ^[0-9a-f]{40}$ ]]
+        test -f apps/go-gateway/Dockerfile
+        export DATABASE_URL=postgresql://build:build@localhost:5432/build
+        export NEXT_PUBLIC_SERVER_URL="https://pr-${PREVIEW_PR}.preview.izyk.online"
+        pnpm install --frozen-lockfile
+        pnpm run db:generate
+  build:
+    commands:
+      - |
+        set -euo pipefail
+        pnpm run check
+        pnpm exec tsc --project infra/cdk/tsconfig.json
+        pnpm -F server run check-types
+        pnpm -F server run build:lambda
+        pnpm -F server run build:migrate
+        export NEXT_PUBLIC_SERVER_URL="https://pr-${PREVIEW_PR}.preview.izyk.online"
+        pnpm -F web run cf:build
+        WRANGLER_SEND_METRICS=false pnpm -F web exec wrangler deploy --config wrangler.jsonc --dry-run --outdir .preview-worker
+      - |
+        set -euo pipefail
+        registry="${IMAGE_REPOSITORY_URI%%/*}"
+        repository="${IMAGE_REPOSITORY_URI#*/}"
+        tag="pr-${PREVIEW_PR}-${PREVIEW_REVISION}-${CODEBUILD_BUILD_NUMBER}"
+        aws ecr get-login-password --region "$AWS_DEFAULT_REGION" |
+          docker login --username AWS --password-stdin "$registry"
+        docker build --platform linux/arm64 --tag "${IMAGE_REPOSITORY_URI}:${tag}" apps/go-gateway
+        docker push "${IMAGE_REPOSITORY_URI}:${tag}"
+        digest=$(aws ecr describe-images --repository-name "$repository" --image-ids "imageTag=${tag}" --query 'imageDetails[0].imageDigest' --output text)
+        [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+        node -e 'const [pr, revision, imageTag, imageDigest] = process.argv.slice(1); console.log(JSON.stringify({pr: Number(pr), revision, imageTag, imageDigest}));' "$PREVIEW_PR" "$PREVIEW_REVISION" "$tag" "$digest" > preview-manifest.json
+
+artifacts:
+  files:
+    - preview-manifest.json
+    - apps/server/dist-lambda/**/*
+    - apps/server/dist-migrate/**/*
+    - apps/web/.open-next/**/*
+    - apps/web/.preview-worker/**/*

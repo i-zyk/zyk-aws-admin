@@ -7,6 +7,7 @@ const optionalString = z
 	.string()
 	.optional()
 	.transform((value) => (value ? value : undefined));
+const previewIdPattern = /^pr-[1-9][0-9]{0,9}$/;
 
 /**
  * Lambda 的环境变量校验。Lambda 上没有 .env 文件和 varlock CLI，不能用 varlock/auto-load，
@@ -20,6 +21,10 @@ const lambdaEnvSchema = z.object({
 	DATABASE_POOL_MAX: z.coerce.number().int().positive().optional(),
 	DATABASE_URL: z.string().min(1),
 	GITHUB_TOKEN: optionalString,
+	GO_GATEWAY_PREVIEW_ID: optionalString.pipe(
+		z.string().regex(previewIdPattern).optional()
+	),
+	GO_GATEWAY_URL: optionalString.pipe(z.url().optional()),
 });
 
 export function parseLambdaEnv(

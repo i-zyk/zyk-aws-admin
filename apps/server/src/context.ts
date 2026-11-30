@@ -10,7 +10,7 @@ export interface CreateContextOptions {
 
 export async function createContext({
 	context,
-	services: { auth, db, github },
+	services: { auth, db, github, goGateway },
 }: CreateContextOptions): Promise<ApiContext> {
 	const session = await auth.api.getSession({
 		headers: context.req.raw.headers,
@@ -18,6 +18,7 @@ export async function createContext({
 	return {
 		db,
 		github,
+		goGateway,
 		session,
 	};
 }
