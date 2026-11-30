@@ -62,5 +62,6 @@ temp
 
 # Cloudflare (OpenNext / wrangler)
 .open-next
+.preview-worker
 .wrangler
 .dev.vars*

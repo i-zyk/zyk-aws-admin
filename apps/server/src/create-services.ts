@@ -1,4 +1,5 @@
 import { createGithubClient } from "@zyk-aws-admin/api/github/client";
+import { createGoGatewayClient } from "@zyk-aws-admin/api/go-gateway/client";
 import { type AuthConfig, createAuth } from "@zyk-aws-admin/auth";
 import { createPrismaClient } from "@zyk-aws-admin/db";
 import type { DatabaseConfig } from "@zyk-aws-admin/db/config";
@@ -9,6 +10,10 @@ export interface ServerConfig extends AuthConfig, DatabaseConfig {
 	DATABASE_POOL_MAX?: number;
 	/** GitHub token，只在服务端使用，不进入任何响应 */
 	GITHUB_TOKEN?: string;
+	/** 预览部署使用固定编号，为发给 ALB 的请求选择目标组。 */
+	GO_GATEWAY_PREVIEW_ID?: string;
+	/** Go 网关地址；本地通过隧道访问，Lambda 使用内部 ALB 地址 */
+	GO_GATEWAY_URL?: string;
 }
 
 export function createServices(config: ServerConfig) {
@@ -19,6 +24,10 @@ export function createServices(config: ServerConfig) {
 		auth: createAuth(config, db),
 		db,
 		github: createGithubClient({ token: config.GITHUB_TOKEN }),
+		goGateway: createGoGatewayClient({
+			baseUrl: config.GO_GATEWAY_URL,
+			previewId: config.GO_GATEWAY_PREVIEW_ID,
+		}),
 	};
 }
 

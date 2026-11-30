@@ -54,6 +54,15 @@ Parameters:
     # packages/db/prisma/migrations 的哈希，由 CI 计算传入；不传时是 none，同样会触发一次迁移（重复执行不做任何事）
     Description: Hash of the migrations directory; a change triggers the migration custom resource
 
+  GoGatewayUrl:
+    Type: String
+    Default: production
+    AllowedPattern: '^production$|^https?://[A-Za-z0-9.-]+(:[0-9]+)?/?$'
+    Description: Use the production Go gateway export or an explicit internal URL
+
+Conditions:
+  UseProductionGoGateway: !Equals [!Ref GoGatewayUrl, production]
+
 Resources:
   # 日志组单独建：可以设置保留天数（Lambda 自动建的日志组永久保留）
   FunctionLogGroup:
@@ -102,6 +111,10 @@ Resources:
           DATABASE_POOL_MAX: "2"
           BETTER_AUTH_URL: !Ref SiteUrl
           CORS_ORIGIN: !Ref SiteUrl
+          GO_GATEWAY_URL: !If
+            - UseProductionGoGateway
+            - !ImportValue zyk-go-gateway-prod-Url
+            - !Ref GoGatewayUrl
           # 应用不读这个变量，只用来让 SecretRevision 变化时函数配置跟着变，触发重新读取密钥
           APP_SECRET_REVISION: !Ref SecretRevision
           BETTER_AUTH_SECRET: !Sub "{{resolve:secretsmanager:${BaseStackName}/app:SecretString:BETTER_AUTH_SECRET}}"
