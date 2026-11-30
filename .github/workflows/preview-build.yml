@@ -15,13 +15,120 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build:
+  classify:
     if: >-
       github.event.action != 'closed' &&
       github.repository == 'i-zyk/zyk-aws-admin' &&
       github.event.sender.id == 53066407 &&
       github.event.pull_request.user.id == 53066407 &&
       github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      mode: ${{ steps.changes.outputs.mode }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select validation for the PR changes
+        id: changes
+        shell: bash
+        env:
+          BASE_REVISION: ${{ github.event.pull_request.base.sha }}
+          PR_REVISION: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          changed_files="$RUNNER_TEMP/pr-changed-files"
+          mode=preview
+          # Treat renames as a removal and an addition so both paths are checked.
+          if git diff --name-only --no-renames -z "${BASE_REVISION}...${PR_REVISION}" -- > "$changed_files" &&
+            [[ -s "$changed_files" ]]; then
+            mode=docs
+            while IFS= read -r -d '' path; do
+              case "$path" in
+                README.md|docs/*.md) ;;
+                infra/cdk/app.ts|infra/cdk/cdk.json|infra/go-gateway/bootstrap-prod-db.py|infra/go-gateway/bootstrap-prod-db.sql)
+                  mode=production-go
+                  ;;
+                *)
+                  mode=preview
+                  break
+                  ;;
+              esac
+            done < "$changed_files"
+          fi
+          if [[ "$mode" != preview ]]; then
+            git diff --check "${BASE_REVISION}...${PR_REVISION}" --
+          fi
+          printf 'mode=%s\n' "$mode" >> "$GITHUB_OUTPUT"
+          printf 'PR validation: `%s`\n' "$mode" >> "$GITHUB_STEP_SUMMARY"
+
+  validate-production-go:
+    name: Validate production Go gateway
+    needs: classify
+    if: needs.classify.outputs.mode == 'production-go'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: local-validation
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 26
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm run check
+      - run: pnpm exec tsc --project infra/cdk/tsconfig.json
+      - name: Synthesize the production CDK template with fixture network IDs
+        working-directory: infra/cdk
+        shell: bash
+        run: |
+          network='{"vpcId":"vpc-00000001","databaseSecurityGroupId":"sg-00000001","appSubnets":[{"subnetId":"subnet-00000001","availabilityZone":"us-east-2a","routeTableId":"rtb-00000001"},{"subnetId":"subnet-00000002","availabilityZone":"us-east-2b","routeTableId":"rtb-00000002"}]}'
+          pnpm exec cdk synth GoGatewayProd --strict --no-lookups --quiet -c "gatewayNetwork=$network"
+      - name: Validate repeatable database bootstrap and runtime permissions
+        shell: bash
+        env:
+          PGHOST: 127.0.0.1
+          PGDATABASE: postgres
+          PGUSER: postgres
+          PGPASSWORD: local-validation
+        run: |
+          set -euo pipefail
+          export GO_GATEWAY_PROD_PASSWORD_SCRAM
+          GO_GATEWAY_PROD_PASSWORD_SCRAM=$(python3 -c 'import runpy; print(runpy.run_path("infra/go-gateway/bootstrap-prod-db.py")["scram_verifier"]("gateway-local-validation"))')
+          psql -X -v ON_ERROR_STOP=1 -c "CREATE ROLE zyk_admin LOGIN CREATEDB CREATEROLE PASSWORD 'local-validation'"
+          for attempt in 1 2; do
+            PGUSER=zyk_admin psql -X -v ON_ERROR_STOP=1 -f infra/go-gateway/bootstrap-prod-db.sql
+          done
+          export PGUSER=zyk_go_gateway_prod_app PGDATABASE=zyk_go_gateway_prod PGPASSWORD=gateway-local-validation
+          psql -X -v ON_ERROR_STOP=1 -c "INSERT INTO go_gateway.records (name) VALUES ('CI validation')"
+          test "$(psql -XAt -v ON_ERROR_STOP=1 -c 'SELECT name FROM go_gateway.records')" = "CI validation"
+          if psql -X -v ON_ERROR_STOP=1 -c 'DELETE FROM go_gateway.records' > "$RUNNER_TEMP/delete-result" 2>&1; then
+            echo "::error::Go gateway runtime role unexpectedly has DELETE permission"
+            exit 1
+          fi
+          grep -Fq 'permission denied for table records' "$RUNNER_TEMP/delete-result"
+
+  build:
+    needs: classify
+    if: needs.classify.outputs.mode == 'preview'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     environment: preview-build
