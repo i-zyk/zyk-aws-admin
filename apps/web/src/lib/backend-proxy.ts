@@ -12,6 +12,8 @@ import { AwsClient } from "aws4fetch";
 export interface BackendEnv {
 	AWS_ACCESS_KEY_ID?: string;
 	AWS_SECRET_ACCESS_KEY?: string;
+	BACKEND_PREVIEW_ID?: string;
+	BACKEND_REGION?: string;
 	BACKEND_URL?: string;
 }
 
@@ -50,15 +52,27 @@ export async function forwardToBackend(
 	request: Request,
 	env: BackendEnv
 ): Promise<Response> {
-	const { AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, BACKEND_URL } = env;
-	const region = BACKEND_URL
-		? EXECUTE_API_HOST.exec(new URL(BACKEND_URL).hostname)?.[1]
-		: undefined;
-	if (!(AWS_ACCESS_KEY_ID && AWS_SECRET_ACCESS_KEY && region)) {
+	const {
+		AWS_ACCESS_KEY_ID,
+		AWS_SECRET_ACCESS_KEY,
+		BACKEND_PREVIEW_ID,
+		BACKEND_REGION,
+		BACKEND_URL,
+	} = env;
+	const target = BACKEND_URL ? URL.parse(BACKEND_URL) : null;
+	const region =
+		BACKEND_REGION ??
+		(target ? EXECUTE_API_HOST.exec(target.hostname)?.[1] : undefined);
+	if (
+		!(
+			AWS_ACCESS_KEY_ID &&
+			AWS_SECRET_ACCESS_KEY &&
+			target?.protocol === "https:" &&
+			region
+		)
+	) {
 		// 只说缺了什么，不打印任何值
-		console.error(
-			"后端转发未配置：需要 BACKEND_URL（execute-api 地址）、AWS_ACCESS_KEY_ID、AWS_SECRET_ACCESS_KEY"
-		);
+		console.error("后端转发未配置：检查 HTTPS BACKEND_URL、AWS 区域和签名密钥");
 		return Response.json(
 			{ message: "Backend is not configured" },
 			{ status: 502 }
@@ -66,7 +80,12 @@ export async function forwardToBackend(
 	}
 
 	const { pathname, search } = new URL(request.url);
-	const target = new URL(pathname + search, BACKEND_URL);
+	// REST API 的 execute-api 地址包含 stage，拼接时需要保留。
+	const basePath = target.pathname.endsWith("/")
+		? target.pathname.slice(0, -1)
+		: target.pathname;
+	target.pathname = basePath + pathname;
+	target.search = search;
 
 	const headers = new Headers();
 	for (const name of FORWARDED_HEADERS) {
@@ -78,6 +97,9 @@ export async function forwardToBackend(
 	const clientIp = request.headers.get("cf-connecting-ip");
 	if (clientIp) {
 		headers.set(CLIENT_IP_HEADER, clientIp);
+	}
+	if (BACKEND_PREVIEW_ID) {
+		headers.set("x-preview-id", BACKEND_PREVIEW_ID);
 	}
 
 	const aws = new AwsClient({
