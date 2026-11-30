@@ -74,6 +74,7 @@ const stack = new Stack(app, "GoGatewayProd", {
 	terminationProtection: true,
 });
 
+// Explicit VPC attributes let CI synthesize the stack without AWS access.
 const vpc = Vpc.fromVpcAttributes(stack, "ExistingVpc", {
 	availabilityZones: network.appSubnets.map(
 		(subnet) => subnet.availabilityZone
