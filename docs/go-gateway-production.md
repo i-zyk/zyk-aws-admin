@@ -48,7 +48,13 @@ pnpm exec cdk synth GoGatewayProd --strict -c "gatewayNetwork=$GATEWAY_NETWORK"
 pnpm exec cdk diff GoGatewayProd --method=template --fail -c "gatewayNetwork=$GATEWAY_NETWORK"
 ```
 
-## 发布镜像和验收
+## 构建生产镜像
+
+在 GitHub Actions 选择 **Build production Go gateway image**，从 `main` 手动运行。通过 Go 检查后，流水线构建 `linux/arm64` 镜像并推送到 ECR 的 `zyk-go-gateway`。标签包含 Git 提交、运行编号和尝试次数。运行摘要中的 `ImageDigest` 可直接用于后续部署。
+
+构建任务使用 `go-image-production` 环境，部署分支限制为 `main`。该环境的 `AWS_ACCESS_KEY_ID` 和 `AWS_SECRET_ACCESS_KEY` 来自 `infra/go-gateway/image-publisher.yaml` 管理的专用 IAM 用户，权限仅覆盖镜像推送和摘要核对。
+
+## 部署镜像和验收
 
 核对通过后，从同一个终端在 `infra/cdk` 下执行。将 `IMAGE_DIGEST` 设置为已验证的 `linux/arm64` ECR 镜像摘要。回退镜像时传入上一版已验证的摘要。
 
