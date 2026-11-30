@@ -1,0 +1,82 @@
+name: Build production Go gateway image
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.repository == 'i-zyk/zyk-aws-admin' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    environment: go-image-production
+    env:
+      AWS_REGION: us-east-2
+      ECR_REGISTRY: 181027096321.dkr.ecr.us-east-2.amazonaws.com
+      ECR_REPOSITORY: zyk-go-gateway
+      IMAGE_TAG: prod-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+    outputs:
+      image_digest: ${{ steps.publish.outputs.image_digest }}
+      image_ref: ${{ steps.publish.outputs.image_ref }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: apps/go-gateway/go.mod
+          cache-dependency-path: apps/go-gateway/go.sum
+      - name: Check the Go gateway
+        working-directory: apps/go-gateway
+        shell: bash
+        run: |
+          set -euo pipefail
+          unformatted=$(gofmt -l .)
+          if [[ -n "$unformatted" ]]; then
+            printf 'Unformatted Go files:\n%s\n' "$unformatted"
+            exit 1
+          fi
+          go test ./...
+          go vet ./...
+      - name: Build the ARM64 image
+        shell: bash
+        run: |
+          set -euo pipefail
+          image="$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG"
+          docker build --pull --platform linux/arm64 \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --tag "$image" apps/go-gateway
+          test "$(docker image inspect "$image" --format '{{.Os}}/{{.Architecture}}')" = linux/arm64
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+          allowed-account-ids: "181027096321"
+      - name: Push the image and verify its digest in ECR
+        id: publish
+        shell: bash
+        env:
+          DOCKER_CONFIG: ${{ runner.temp }}/go-image-docker
+        run: |
+          set -euo pipefail
+          repository="$ECR_REGISTRY/$ECR_REPOSITORY"
+          image="$repository:$IMAGE_TAG"
+          trap 'docker logout "$ECR_REGISTRY" >/dev/null 2>&1 || true' EXIT
+          aws ecr get-login-password --region "$AWS_REGION" |
+            docker login --username AWS --password-stdin "$ECR_REGISTRY"
+          docker push "$image"
+          digest=$(aws ecr describe-images \
+            --repository-name "$ECR_REPOSITORY" \
+            --image-ids "imageTag=$IMAGE_TAG" \
+            --query 'imageDetails[0].imageDigest' --output text)
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          image_ref="$repository@$digest"
+          docker image inspect "$image" --format '{{range .RepoDigests}}{{println .}}{{end}}' |
+            grep -Fxq "$image_ref"
+          printf 'image_digest=%s\nimage_ref=%s\n' "$digest" "$image_ref" >> "$GITHUB_OUTPUT"
+          printf '### Go gateway image\n\n- Commit: `%s`\n- Platform: `linux/arm64`\n- Tag: `%s`\n- ImageDigest: `%s`\n- Image: `%s`\n' \
+            "$GITHUB_SHA" "$IMAGE_TAG" "$digest" "$image_ref" >> "$GITHUB_STEP_SUMMARY"

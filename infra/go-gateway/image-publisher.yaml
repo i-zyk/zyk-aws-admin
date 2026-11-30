@@ -1,0 +1,52 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Publish Go gateway images from GitHub Actions with access limited to the existing ECR repository.
+
+Metadata:
+  AWSToolsMetrics:
+    AWSAgentToolkit: aws-cloudformation@3
+
+Resources:
+  ImagePublisher:
+    Type: AWS::IAM::User
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: GitHub Actions publishes ARM64 images while the organization blocks creation of an OIDC provider.
+        must:
+          - Limit image permissions to the existing Go gateway ECR repository.
+          - Store access keys only in the GitHub environment restricted to main.
+    Properties:
+      Path: /zyk-aws-admin/
+      UserName: !Ref AWS::StackName
+      Policies:
+        - PolicyName: publish-go-gateway-images
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: RegistryLogin
+                Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                Resource: "*"
+                Condition:
+                  StringEquals:
+                    aws:RequestedRegion: !Ref AWS::Region
+              - Sid: PushAndVerifyImage
+                Effect: Allow
+                Action:
+                  - ecr:BatchCheckLayerAvailability
+                  - ecr:BatchGetImage
+                  - ecr:CompleteLayerUpload
+                  - ecr:DescribeImages
+                  - ecr:InitiateLayerUpload
+                  - ecr:PutImage
+                  - ecr:UploadLayerPart
+                Resource: !Sub arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/zyk-go-gateway
+      Tags:
+        - Key: Project
+          Value: zyk-aws-admin
+        - Key: Purpose
+          Value: github-actions-go-image-publisher
+
+Outputs:
+  ImagePublisherUserName:
+    Value: !Ref ImagePublisher
