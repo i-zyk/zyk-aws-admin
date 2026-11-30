@@ -134,9 +134,13 @@ jobs:
         run: |
           # 迁移目录的 git 树哈希：迁移文件有变化才会变，变了才触发迁移
           migrations_hash=$(git rev-parse HEAD:packages/db/prisma/migrations)
+          api_id=$(aws cloudformation describe-stack-resource \
+            --stack-name zyk-aws-admin-api --logical-resource-id HttpApi \
+            --query 'StackResourceDetail.PhysicalResourceId' --output text)
+          [[ "$api_id" =~ ^[a-z0-9]{10}$ ]]
           sam deploy --config-env ci \
             --role-arn "$CFN_ROLE_ARN" \
-            --parameter-overrides "MigrationsHash=$migrations_hash" "GoGatewayUrl=production" \
+            --parameter-overrides "MigrationsHash=$migrations_hash" "GoGatewayUrl=production" "CanaryHttpApiId=$api_id" \
             --no-progressbar
 
       # 走完整条链路：Cloudflare Worker → API Gateway（签名）→ Lambda

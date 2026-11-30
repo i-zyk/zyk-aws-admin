@@ -68,6 +68,52 @@ Resources:
             Action: execute-api:Invoke
             Resource: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:*"
 
+  # CodeDeploy 角色由 CI 栈创建，应用栈只能把它交给 CodeDeploy。
+  ApiCodeDeployRole:
+    Type: AWS::IAM::Role
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Shifts traffic for the production Lambda live alias and reads its rollback alarms
+        must:
+          - Trust only this account and the production application deployment group
+          - Never allow changes to Lambda code, configuration, or other aliases
+    Properties:
+      Path: /zyk-aws-admin/
+      Description: CodeDeploy service role for the production Lambda live alias
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: codedeploy.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+              ArnLike:
+                aws:SourceArn: !Sub "arn:${AWS::Partition}:codedeploy:${AWS::Region}:${AWS::AccountId}:deploymentgroup:${AppStackName}-ServerlessDeploymentApplication-*/*"
+      Policies:
+        - PolicyName: shift-live-alias
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ShiftLiveAlias
+                Effect: Allow
+                Action:
+                  - lambda:GetAlias
+                  - lambda:UpdateAlias
+                Resource: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AppStackName}-ApiFunction-*:live"
+              - Sid: ReadProvisionedConcurrency
+                Effect: Allow
+                Action: lambda:GetProvisionedConcurrencyConfig
+                Resource: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AppStackName}-ApiFunction-*"
+              - Sid: ReadRollbackAlarms
+                Effect: Allow
+                Action: cloudwatch:DescribeAlarms
+                Resource: "*"
+                Condition:
+                  StringEquals:
+                    aws:RequestedRegion: !Ref AWS::Region
+
   # ---------------------------------------------------------------- CloudFormation 服务角色
   CloudFormationRole:
     Type: AWS::IAM::Role
@@ -152,6 +198,70 @@ Resources:
                   - logs:PutResourcePolicy
                   - logs:DescribeResourcePolicies
                 Resource: "*"
+              - Sid: CanaryAlarms
+                Effect: Allow
+                Action:
+                  - cloudwatch:DeleteAlarms
+                  - cloudwatch:DescribeAlarms
+                  - cloudwatch:ListTagsForResource
+                  - cloudwatch:PutMetricAlarm
+                  - cloudwatch:TagResource
+                  - cloudwatch:UntagResource
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:${AppStackName}-live-lambda-errors"
+                  - !Sub "arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:${AppStackName}-http-api-5xx"
+              - Sid: CanaryApplication
+                Effect: Allow
+                Action:
+                  - codedeploy:CreateApplication
+                  - codedeploy:DeleteApplication
+                  - codedeploy:GetApplication
+                  - codedeploy:GetApplicationRevision
+                  - codedeploy:ListDeploymentGroups
+                  - codedeploy:RegisterApplicationRevision
+                Resource: !Sub "arn:${AWS::Partition}:codedeploy:${AWS::Region}:${AWS::AccountId}:application:${AppStackName}-ServerlessDeploymentApplication-*"
+              - Sid: CanaryDeploymentGroup
+                Effect: Allow
+                Action:
+                  - codedeploy:CreateDeployment
+                  - codedeploy:CreateDeploymentGroup
+                  - codedeploy:DeleteDeploymentGroup
+                  - codedeploy:GetDeployment
+                  - codedeploy:GetDeploymentGroup
+                  - codedeploy:ListDeployments
+                  - codedeploy:UpdateDeploymentGroup
+                Resource: !Sub "arn:${AWS::Partition}:codedeploy:${AWS::Region}:${AWS::AccountId}:deploymentgroup:${AppStackName}-ServerlessDeploymentApplication-*/*"
+              - Sid: CanaryResourceTags
+                Effect: Allow
+                Action:
+                  - codedeploy:ListTagsForResource
+                  - codedeploy:TagResource
+                  - codedeploy:UntagResource
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:codedeploy:${AWS::Region}:${AWS::AccountId}:application:${AppStackName}-ServerlessDeploymentApplication-*"
+                  - !Sub "arn:${AWS::Partition}:codedeploy:${AWS::Region}:${AWS::AccountId}:deploymentgroup:${AppStackName}-ServerlessDeploymentApplication-*/*"
+              - Sid: ReadLambdaDeploymentConfigurations
+                Effect: Allow
+                Action: codedeploy:GetDeploymentConfig
+                Resource: !Sub "arn:${AWS::Partition}:codedeploy:${AWS::Region}:${AWS::AccountId}:deploymentconfig:CodeDeployDefault.Lambda*"
+              # 这些 CodeDeploy 操作不支持按资源 ARN 授权。
+              - Sid: CanaryDeploymentControl
+                Effect: Allow
+                Action:
+                  - codedeploy:CreateCloudFormationDeployment
+                  - codedeploy:ListApplications
+                  - codedeploy:StopDeployment
+                Resource: "*"
+                Condition:
+                  StringEquals:
+                    aws:RequestedRegion: !Ref AWS::Region
+              - Sid: PassApiCodeDeployRole
+                Effect: Allow
+                Action: iam:PassRole
+                Resource: !GetAtt ApiCodeDeployRole.Arn
+                Condition:
+                  StringEquals:
+                    iam:PassedToService: codedeploy.amazonaws.com
               # 创建或修改权限的操作要求目标挂着 AppBoundary
               - Sid: BoundedRoleChanges
                 Effect: Allow
@@ -311,6 +421,12 @@ Outputs:
     Value: !Ref AppBoundary
     Export:
       Name: !Sub "${AWS::StackName}-AppBoundaryArn"
+
+  ApiCodeDeployRoleArn:
+    Description: Role that CodeDeploy uses to shift the production Lambda live alias
+    Value: !GetAtt ApiCodeDeployRole.Arn
+    Export:
+      Name: !Sub "${AWS::StackName}-ApiCodeDeployRoleArn"
 
   CloudFormationRoleArn:
     Description: Service role passed to sam deploy (--role-arn) by CI
