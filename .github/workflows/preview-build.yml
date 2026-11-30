@@ -199,7 +199,7 @@ jobs:
       github.event.pull_request.user.id == 53066407 &&
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    timeout-minutes: 60
     environment: preview-cleanup
     env:
       PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -263,7 +263,8 @@ jobs:
           result="$RUNNER_TEMP/preview-cleanup.json"
           cleanup() {
             local payload invocation
-            payload=$(jq -cn --argjson pr "$PR_NUMBER" --arg action "$1" '{pr:$pr,action:$action}')
+            payload=$(jq -cn --argjson pr "$PR_NUMBER" --arg action "$1" --arg stack "${2:-}" \
+              '{pr:$pr,action:$action,stackId:$stack}')
             invocation=$(aws lambda invoke --function-name zyk-aws-admin-preview-cleanup \
               --cli-read-timeout 100 --cli-binary-format raw-in-base64-out --payload "$payload" "$result")
             if jq -e 'has("FunctionError")' <<<"$invocation" >/dev/null; then
@@ -286,7 +287,18 @@ jobs:
             deleting)
               stack_id=$(jq -er '.stackId' "$result")
               [[ "$stack_id" == "arn:aws:cloudformation:us-east-2:181027096321:stack/zyk-go-gateway-pr-${PR_NUMBER}/"* ]]
-              aws cloudformation wait stack-delete-complete --stack-name "$stack_id"
+              for attempt in {1..90}; do
+                cleanup poll "$stack_id"
+                status=$(jq -er '.status' "$result")
+                [[ "$status" == absent ]] && break
+                [[ "$status" == deleting ]]
+                removed=$(jq -er '.interfacesRemoved' "$result")
+                if (( removed > 0 )); then
+                  echo "Removed $removed orphaned preview network interfaces."
+                fi
+                sleep 30
+              done
+              [[ "$status" == absent ]]
               ;;
             absent) ;;
             *) exit 1 ;;
