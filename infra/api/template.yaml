@@ -60,6 +60,11 @@ Parameters:
     AllowedPattern: '^production$|^https?://[A-Za-z0-9.-]+(:[0-9]+)?/?$'
     Description: Use the production Go gateway export or an explicit internal URL
 
+  CanaryHttpApiId:
+    Type: String
+    AllowedPattern: '^[a-z0-9]{10}$'
+    Description: Existing production HTTP API ID used for the canary rollback alarm
+
 Conditions:
   UseProductionGoGateway: !Equals [!Ref GoGatewayUrl, production]
 
@@ -84,8 +89,16 @@ Resources:
           - Route production HTTP API events through the live alias for gradual deployments
     Properties:
       CodeUri: ../../apps/server/dist-lambda
-      # 先发布 live 作为灰度基线，后续发布再加入 DeploymentPreference。
+      Description: Production GitSpace API for Cloudflare and the Go gateway
       AutoPublishAlias: live
+      AutoPublishAliasAllProperties: true
+      DeploymentPreference:
+        Type: Canary10Percent5Minutes
+        Role:
+          Fn::ImportValue: !Sub "${CiStackName}-ApiCodeDeployRoleArn"
+        Alarms:
+          - !Ref ApiLambdaErrorsAlarm
+          - !Ref ApiGateway5xxAlarm
       Handler: index.handler
       Runtime: nodejs24.x
       Architectures: [arm64]
@@ -136,6 +149,46 @@ Resources:
             ApiId: !Ref HttpApi
             Path: /{proxy+}
             Method: ANY
+
+  # CodeDeploy 轮询这两个告警，覆盖 Lambda 执行失败和 HTTP API 返回的 5xx。
+  ApiLambdaErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-live-lambda-errors"
+      AlarmDescription: Roll back when the production Lambda alias reports an execution error
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref ApiFunction
+        - Name: Resource
+          Value: !Sub "${ApiFunction}:live"
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 2
+      DatapointsToAlarm: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+
+  ApiGateway5xxAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-http-api-5xx"
+      AlarmDescription: Roll back when the production HTTP API reports a server error
+      Namespace: AWS/ApiGateway
+      MetricName: 5xx
+      Dimensions:
+        - Name: ApiId
+          # 用已有 API id，避免别名、部署组、告警和 HTTP API 形成循环依赖。
+          Value: !Ref CanaryHttpApiId
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 2
+      DatapointsToAlarm: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
 
   # ---------------------------------------------------------------- 数据库迁移
   MigrateLogGroup:
