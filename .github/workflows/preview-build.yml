@@ -1,0 +1,191 @@
+name: Build and publish PR preview
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, reopened, synchronize]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+# Keep this lock when adding release and cleanup jobs to the lifecycle.
+concurrency:
+  group: preview-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: >-
+      github.repository == 'i-zyk/zyk-aws-admin' &&
+      github.event.sender.id == 53066407 &&
+      github.event.pull_request.user.id == 53066407 &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    environment: preview-build
+    outputs:
+      build_id: ${{ steps.codebuild.outputs.build_id }}
+    env:
+      BUILD_BUCKET: ${{ vars.PREVIEW_BUILD_BUCKET }}
+      BUILD_PROJECT: zyk-aws-admin-preview-build
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      PR_REVISION: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          aws-access-key-id: ${{ secrets.AWS_PREVIEW_BUILD_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_PREVIEW_BUILD_SECRET_ACCESS_KEY }}
+          aws-region: us-east-2
+      - name: Package preview source
+        run: git archive --format=zip --output "$RUNNER_TEMP/preview-source.zip" HEAD
+      - name: Start and verify CodeBuild build
+        id: codebuild
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$BUILD_BUCKET"
+          [[ "$PR_NUMBER" =~ ^[1-9][0-9]{0,9}$ ]]
+          [[ "$PR_REVISION" =~ ^[0-9a-f]{40}$ ]]
+          source_key="source/pr-${PR_NUMBER}/${PR_REVISION}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.zip"
+          aws s3 cp "$RUNNER_TEMP/preview-source.zip" "s3://${BUILD_BUCKET}/${source_key}" --only-show-errors
+          build_id=$(aws codebuild start-build \
+            --project-name "$BUILD_PROJECT" \
+            --source-location-override "${BUILD_BUCKET}/${source_key}" \
+            --environment-variables-override \
+              "name=PREVIEW_PR,value=${PR_NUMBER},type=PLAINTEXT" \
+              "name=PREVIEW_REVISION,value=${PR_REVISION},type=PLAINTEXT" \
+            --query build.id --output text)
+          echo "CodeBuild ID: ${build_id}"
+          for attempt in {1..205}; do
+            status=$(aws codebuild batch-get-builds --ids "$build_id" --query 'builds[0].buildStatus' --output text)
+            case "$status" in
+              SUCCEEDED)
+                artifact=$(aws codebuild batch-get-builds --ids "$build_id" --query 'builds[0].artifacts.location' --output text)
+                printf 'CodeBuild succeeded. Artifact: %s\n' "$artifact"
+                printf 'build_id=%s\n' "$build_id" >> "$GITHUB_OUTPUT"
+                exit 0
+                ;;
+              FAILED|FAULT|STOPPED|TIMED_OUT)
+                echo "::error::CodeBuild ${build_id} finished with ${status}"
+                exit 1
+                ;;
+            esac
+            sleep 10
+          done
+          echo "::error::Timed out waiting for CodeBuild ${build_id}"
+          exit 1
+
+  update:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment: preview-release
+    env:
+      BUILD_BUCKET: ${{ vars.PREVIEW_BUILD_BUCKET }}
+      BUILD_ID: ${{ needs.build.outputs.build_id }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      PR_REVISION: ${{ github.event.pull_request.head.sha }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      # Only the base revision provides release tooling. The PR Worker is uploaded
+      # as a prebuilt bundle, without running PR scripts on this runner.
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 26
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          aws-access-key-id: ${{ secrets.AWS_PREVIEW_RELEASE_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_PREVIEW_RELEASE_SECRET_ACCESS_KEY }}
+          aws-region: us-east-2
+      - name: Create or update the verified backend and prepare Worker
+        id: promote
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$PR_NUMBER" =~ ^[1-9][0-9]{0,9}$ && "$PR_REVISION" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$BUILD_ID" =~ ^zyk-aws-admin-preview-build:[0-9a-f-]{36}$ ]]
+          test -n "$BUILD_BUCKET"
+          current=$(gh api "/repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq '[.state,.head.sha] | join(":")')
+          if [[ "$current" != "open:${PR_REVISION}" ]]; then
+            echo "Skipping build because the PR is no longer open at this revision."
+            exit 0
+          fi
+          result="$RUNNER_TEMP/preview-release.json"
+          invocation=$(aws lambda invoke --function-name zyk-aws-admin-preview-release \
+            --cli-read-timeout 125 --cli-binary-format raw-in-base64-out \
+            --payload "$(jq -cn --arg id "$BUILD_ID" --argjson pr "$PR_NUMBER" --arg rev "$PR_REVISION" '{buildId:$id,pr:$pr,revision:$rev}')" \
+            "$result")
+          if jq -e 'has("FunctionError")' <<<"$invocation" >/dev/null; then
+            jq -r '.errorMessage' "$result" >&2
+            exit 1
+          fi
+          status=$(jq -er '.status' "$result")
+          case "$status" in
+            creating)
+              aws cloudformation wait stack-create-complete --stack-name "zyk-go-gateway-pr-${PR_NUMBER}"
+              ;;
+            updating)
+              aws cloudformation wait stack-update-complete --stack-name "zyk-go-gateway-pr-${PR_NUMBER}"
+              ;;
+            unchanged) ;;
+            *) exit 1 ;;
+          esac
+          current=$(gh api "/repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq '[.state,.head.sha] | join(":")')
+          if [[ "$current" != "open:${PR_REVISION}" ]]; then
+            echo "Skipping Worker upload because the PR state changed during the AWS update."
+            exit 0
+          fi
+          key=$(jq -er '.artifactKey' "$result")
+          [[ "$key" == "builds/${BUILD_ID#*:}/preview.zip" ]]
+          aws s3 cp "s3://${BUILD_BUCKET}/${key}" "$RUNNER_TEMP/preview-release.zip" --only-show-errors
+          python3 infra/preview/prepare-worker.py "$RUNNER_TEMP/preview-release.zip" \
+            "$RUNNER_TEMP/preview-worker" "$PR_NUMBER" "$PR_REVISION" "$(jq -er '.imageDigest' "$result")"
+          broker_payload=$(jq -cn --arg id "$BUILD_ID" --argjson pr "$PR_NUMBER" --arg rev "$PR_REVISION" \
+            '{action:"worker-secret",buildId:$id,pr:$pr,revision:$rev}')
+          invocation=$(aws lambda invoke --function-name zyk-aws-admin-preview-release \
+            --cli-binary-format raw-in-base64-out --payload "$broker_payload" "$result")
+          if jq -e 'has("FunctionError")' <<<"$invocation" >/dev/null; then
+            jq -r '.errorMessage' "$result" >&2
+            exit 1
+          fi
+          case "$(jq -er '.status' "$result")" in
+            ready)
+              signer_arn=$(jq -er '.secretArn' "$result")
+              [[ "$signer_arn" == "arn:aws:secretsmanager:us-east-2:181027096321:secret:zyk-aws-admin/pr-${PR_NUMBER}/worker-"?????? ]]
+              umask 077
+              aws secretsmanager get-secret-value --secret-id "$signer_arn" --query SecretString --output text \
+                > "$RUNNER_TEMP/preview-worker-secrets.json"
+              ;;
+            externally-managed) ;;
+            *) exit 1 ;;
+          esac
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+      - name: Deploy the prebuilt Worker
+        if: steps.promote.outputs.ready == 'true'
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          WRANGLER_SEND_METRICS: "false"
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
+          secret_file="$RUNNER_TEMP/preview-worker-secrets.json"
+          trap 'rm -f -- "$secret_file"' EXIT
+          args=(deploy --no-bundle --config "$RUNNER_TEMP/preview-worker/wrangler.json")
+          if [[ -s "$secret_file" ]]; then
+            args+=(--secrets-file "$secret_file")
+          fi
+          npm exec --yes --package=wrangler@4.156.0 -- wrangler "${args[@]}"
+      - name: Verify preview session and record read/write
+        if: steps.promote.outputs.ready == 'true'
+        run: node infra/preview/smoke.mjs "$PR_NUMBER" "$RUNNER_TEMP/preview-worker/assets/BUILD_ID"
