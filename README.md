@@ -41,6 +41,8 @@ This project was created with [Better-T-Stack](https://github.com/AmanVarshney01
 
 ## 部署
 
+PR 涉及应用代码、共享依赖或工作流时，会构建完整预览并验证登录和记录读写。仅修改根 README 或 `docs/` 下的 Markdown 时，只做差异检查。生产 Go 网关专用配置走轻量校验，部署前按 [生产 Go 网关说明](docs/go-gateway-production.md) 核对线上差异。PR 关闭后，GitHub Actions 在后台回收已创建的预览资源，结果可在对应的 `cleanup` 任务中查看。
+
 ![GitSpace 部署流程，从基础设施准备、数据库初始化到自动发布和上线验证](docs/deployment-workflow.png)
 
 - **前端**：`apps/web` 用 OpenNext 打包成 Cloudflare Worker，推送到 main 时由 `.github/workflows/deploy-web.yml` 发布到 `admin.izyk.online`。
