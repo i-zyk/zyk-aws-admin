@@ -89,7 +89,7 @@ Resources:
           - Route production HTTP API events through the live alias for gradual deployments
     Properties:
       CodeUri: ../../apps/server/dist-lambda
-      Description: Production GitSpace API for Cloudflare and the Go gateway
+      Description: Production GitSpace API with CodeDeploy canary releases
       AutoPublishAlias: live
       AutoPublishAliasAllProperties: true
       DeploymentPreference:
