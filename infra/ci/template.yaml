@@ -22,6 +22,10 @@ Parameters:
     Type: String
     Default: zyk-aws-admin-api
     Description: App stack deployed by CI
+  ApiFunctionName:
+    Type: String
+    AllowedPattern: '^[A-Za-z0-9-]+-ApiFunction-[A-Za-z0-9]+$'
+    Description: Physical name of the production API Lambda managed by CodeDeploy
   BaseStackName:
     Type: String
     Default: zyk-aws-admin-base
@@ -76,7 +80,7 @@ Resources:
         why: Shifts traffic for the production Lambda live alias and reads its rollback alarms
         must:
           - Trust only this account and the production application deployment group
-          - Never allow changes to Lambda code, configuration, or other aliases
+          - Scope Lambda access to the production API function and its live alias
     Properties:
       Path: /zyk-aws-admin/
       Description: CodeDeploy service role for the production Lambda live alias
@@ -101,11 +105,16 @@ Resources:
                 Action:
                   - lambda:GetAlias
                   - lambda:UpdateAlias
-                Resource: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AppStackName}-ApiFunction-*:live"
+                # CodeDeploy uses the unqualified function name and supplies the alias separately.
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${ApiFunctionName}"
+                  - !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${ApiFunctionName}:live"
               - Sid: ReadProvisionedConcurrency
                 Effect: Allow
                 Action: lambda:GetProvisionedConcurrencyConfig
-                Resource: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AppStackName}-ApiFunction-*"
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${ApiFunctionName}"
+                  - !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${ApiFunctionName}:*"
               - Sid: ReadRollbackAlarms
                 Effect: Allow
                 Action: cloudwatch:DescribeAlarms
