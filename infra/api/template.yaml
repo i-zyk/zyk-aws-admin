@@ -81,8 +81,11 @@ Resources:
         must:
           - Run in the app private subnets with the base LambdaSecurityGroup; the DB only allows that group
           - Reserved concurrency x DATABASE_POOL_MAX must stay below the DB connection limit (~80 on db.t4g.micro)
+          - Route production HTTP API events through the live alias for gradual deployments
     Properties:
       CodeUri: ../../apps/server/dist-lambda
+      # 先发布 live 作为灰度基线，后续发布再加入 DeploymentPreference。
+      AutoPublishAlias: live
       Handler: index.handler
       Runtime: nodejs24.x
       Architectures: [arm64]
