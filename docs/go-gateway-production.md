@@ -18,6 +18,8 @@ python3 infra/go-gateway/bootstrap-prod-db.py --profile zyk-iam --tunnel-port 15
 
 ## 合成并核对现有栈
 
+只改生产 Go 网关配置或初始化脚本的 PR 会自动跑类型检查、CDK 离线合成和临时 PostgreSQL 校验。生产 CDK 有改动时，仍需按下面步骤对照线上栈，检查资源差异后再部署。
+
 从基础栈读取 VPC、应用私有子网和 RDS 安全组。以下命令需要 AWS CLI、jq 和仓库的 pnpm 依赖。在仓库根目录开始执行：
 
 ```bash
