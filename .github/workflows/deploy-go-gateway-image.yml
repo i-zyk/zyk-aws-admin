@@ -1,0 +1,89 @@
+name: Deploy production Go gateway image
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_digest:
+        description: Verified ECR digest (sha256:...)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-go-gateway
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.repository == 'i-zyk/zyk-aws-admin' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: go-deploy-production
+    env:
+      IMAGE_DIGEST: ${{ inputs.image_digest }}
+      DEPLOY_FUNCTION: zyk-go-gateway-image-deployer
+    steps:
+      - name: Check the digest input
+        shell: bash
+        run: |
+          if [[ ! "$IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Enter a sha256 ECR image digest"
+            exit 1
+          fi
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: us-east-2
+          allowed-account-ids: "181027096321"
+      - name: Deploy by digest and verify ECS and ALB
+        shell: bash
+        run: |
+          set -euo pipefail
+          result="$RUNNER_TEMP/go-deploy-result.json"
+          token="go-image-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          invoke() {
+            local payload response
+            payload=$(jq -cn --arg action "$1" --arg digest "$IMAGE_DIGEST" \
+              --arg requestToken "$token" '{$action, $digest, $requestToken}')
+            response=$(aws lambda invoke --function-name "$DEPLOY_FUNCTION" \
+              --cli-binary-format raw-in-base64-out --cli-read-timeout 40 \
+              --payload "$payload" "$result")
+            if ! jq -e '.StatusCode == 200 and (has("FunctionError") | not)' <<<"$response" >/dev/null; then
+              jq -r '.errorMessage // "Deployment function failed"' "$result" >&2
+              return 1
+            fi
+          }
+
+          invoke deploy
+          jq -e '.status == "started" or .status == "unchanged"' "$result" >/dev/null
+          previous=$(jq -er '.previousDigest | select(test("^sha256:[0-9a-f]{64}$"))' "$result")
+          printf '### Go gateway deployment\n\n- Requested: `%s`\n- Previous: `%s`\n' \
+            "$IMAGE_DIGEST" "$previous" >> "$GITHUB_STEP_SUMMARY"
+
+          for attempt in {1..60}; do
+            if (( attempt > 1 )); then sleep 15; fi
+            invoke status
+            status=$(jq -er '.status' "$result")
+            jq -c . "$result"
+            case "$status" in
+              ready)
+                jq -er '"- Result: healthy\n- ECS task definition: `\(.taskDefinition)`\n- Healthy ALB targets: \(.healthyTargets)/\(.desiredTasks)"' \
+                  "$result" >> "$GITHUB_STEP_SUMMARY"
+                exit 0
+                ;;
+              waiting) ;;
+              different)
+                # The first status reads can precede CloudFormation showing the update.
+                if (( attempt >= 5 )); then
+                  echo "::error::The requested digest is not active. Check the CloudFormation stack for a rollback."
+                  exit 1
+                fi
+                ;;
+              *) exit 1 ;;
+            esac
+          done
+          echo "::error::Timed out waiting for the requested ECS image and healthy ALB targets"
+          exit 1

@@ -1,0 +1,228 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Deploy verified Go gateway images by changing the ImageDigest parameter of the production stack.
+
+Metadata:
+  AWSToolsMetrics:
+    AWSAgentToolkit: aws-cloudformation@3
+
+Parameters:
+  LegacyImageDigest:
+    Type: String
+    AllowedPattern: "sha256:[0-9a-f]{64}"
+    Description: Verified production image deployed before the production build workflow existed.
+
+Resources:
+  DeploymentLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${AWS::StackName}
+      RetentionInDays: 30
+
+  DeploymentRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: deploy-production-go-image
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !GetAtt DeploymentLogs.Arn
+              - Effect: Allow
+                Action:
+                  - cloudformation:DescribeStacks
+                  - cloudformation:UpdateStack
+                Resource: !Sub arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/zyk-go-gateway-prod/*
+              - Effect: Allow
+                Action:
+                  - ecr:BatchGetImage
+                  - ecr:DescribeImages
+                  - ecr:GetDownloadUrlForLayer
+                Resource: !Sub arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/zyk-go-gateway
+              - Effect: Allow
+                Action: ecs:DescribeServices
+                Resource: !Sub arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:service/zyk-go-gateway-prod/go-gateway-prod
+              - Effect: Allow
+                Action:
+                  - ecs:DescribeTaskDefinition
+                  - elasticloadbalancing:DescribeTargetHealth
+                Resource: "*"
+
+  DeploymentFunction:
+    Type: AWS::Lambda::Function
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Keep CloudFormation update authority inside AWS and give GitHub only invoke access.
+        must:
+          - Accept only image digests and always reuse the existing stack template.
+          - Reuse every existing stack parameter except ImageDigest.
+          - Confirm that the production service runs the requested image with healthy targets.
+    Properties:
+      FunctionName: !Ref AWS::StackName
+      Handler: index.handler
+      Runtime: python3.13
+      Architectures: [arm64]
+      MemorySize: 256
+      Timeout: 30
+      Role: !GetAtt DeploymentRole.Arn
+      Environment:
+        Variables:
+          LEGACY_IMAGE_DIGEST: !Ref LegacyImageDigest
+          IMAGE_REPOSITORY_URI: !Sub ${AWS::AccountId}.dkr.ecr.${AWS::Region}.${AWS::URLSuffix}/zyk-go-gateway
+      Code:
+        ZipFile: |
+          import hashlib
+          import json
+          import os
+          import re
+          from urllib.request import urlopen
+
+          import boto3
+
+          STACK = "zyk-go-gateway-prod"
+          SERVICE = "go-gateway-prod"
+          REPOSITORY = "zyk-go-gateway"
+          REPOSITORY_URI = os.environ["IMAGE_REPOSITORY_URI"]
+          LEGACY_DIGEST = os.environ["LEGACY_IMAGE_DIGEST"]
+          DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+          PRODUCTION_TAG = re.compile(r"prod-[0-9a-f]{40}-[0-9]+-[0-9]+")
+          REQUEST_TOKEN = re.compile(r"go-image-[0-9]+-[0-9]+")
+          STABLE = {"CREATE_COMPLETE", "UPDATE_COMPLETE", "UPDATE_ROLLBACK_COMPLETE"}
+          UPDATING = {"UPDATE_IN_PROGRESS", "UPDATE_COMPLETE_CLEANUP_IN_PROGRESS",
+                      "UPDATE_ROLLBACK_IN_PROGRESS", "UPDATE_ROLLBACK_COMPLETE_CLEANUP_IN_PROGRESS"}
+          CONFIG_LIMIT = 1024 * 1024
+
+          cfn = boto3.client("cloudformation")
+          ecr = boto3.client("ecr")
+          ecs = boto3.client("ecs")
+          elb = boto3.client("elbv2")
+
+
+          def verify_image(digest):
+              image_id = {"imageDigest": digest}
+              details = ecr.describe_images(repositoryName=REPOSITORY, imageIds=[image_id])["imageDetails"]
+              if len(details) != 1 or details[0]["imageDigest"] != digest:
+                  raise ValueError("ECR did not resolve the requested image")
+              tags = details[0].get("imageTags", [])
+              if digest != LEGACY_DIGEST and not any(PRODUCTION_TAG.fullmatch(tag) for tag in tags):
+                  raise ValueError("Use an image from the production build workflow")
+              images = ecr.batch_get_image(repositoryName=REPOSITORY, imageIds=[image_id])["images"]
+              if len(images) != 1:
+                  raise ValueError("ECR did not return the image manifest")
+              manifest = json.loads(images[0]["imageManifest"])
+              config_digest = manifest.get("config", {}).get("digest", "")
+              if not DIGEST.fullmatch(config_digest):
+                  raise ValueError("Expected a single-platform image with a configuration digest")
+              download = ecr.get_download_url_for_layer(
+                  repositoryName=REPOSITORY, layerDigest=config_digest
+              )["downloadUrl"]
+              try:
+                  with urlopen(download, timeout=8) as response:
+                      raw = response.read(CONFIG_LIMIT + 1)
+              except OSError:
+                  raise RuntimeError("Could not download the ECR image configuration") from None
+              if len(raw) > CONFIG_LIMIT or "sha256:" + hashlib.sha256(raw).hexdigest() != config_digest:
+                  raise ValueError("Image configuration does not match its digest")
+              config = json.loads(raw)
+              if (config.get("os"), config.get("architecture")) != ("linux", "arm64"):
+                  raise ValueError("Expected a linux/arm64 image")
+
+
+          def release_status(stack, current, digest):
+              state = stack["StackStatus"]
+              result = {"stackStatus": state, "imageDigest": current}
+              if state in UPDATING:
+                  return {**result, "status": "waiting"}
+              if state not in STABLE:
+                  return {**result, "status": "failed"}
+              if current != digest:
+                  return {**result, "status": "different"}
+              service = ecs.describe_services(cluster=STACK, services=[SERVICE])["services"][0]
+              task_arn = service["taskDefinition"]
+              definition = ecs.describe_task_definition(taskDefinition=task_arn)["taskDefinition"]
+              repository_image = f"{REPOSITORY_URI}@{digest}"
+              if not any(container["image"] == repository_image for container in definition["containerDefinitions"]):
+                  return {**result, "status": "waiting"}
+              (load_balancer,) = service["loadBalancers"]
+              targets = elb.describe_target_health(
+                  TargetGroupArn=load_balancer["targetGroupArn"]
+              )["TargetHealthDescriptions"]
+              desired = service["desiredCount"]
+              healthy = sum(target["TargetHealth"]["State"] == "healthy" for target in targets)
+              deployments = service["deployments"]
+              ready = (
+                  service["status"] == "ACTIVE" and desired > 0
+                  and service["runningCount"] == desired and service["pendingCount"] == 0
+                  and len(deployments) == 1 and deployments[0]["status"] == "PRIMARY"
+                  and deployments[0]["taskDefinition"] == task_arn
+                  and deployments[0]["rolloutState"] == "COMPLETED"
+                  and len(targets) == healthy == desired
+              )
+              return {**result, "status": "ready" if ready else "waiting",
+                      "taskDefinition": task_arn, "healthyTargets": healthy, "desiredTasks": desired}
+
+
+          def handler(event, _context):
+              action = event.get("action")
+              digest = event.get("digest", "")
+              if action not in {"deploy", "status"} or not isinstance(digest, str) or not DIGEST.fullmatch(digest):
+                  raise ValueError("Expected deploy or status and an ECR image digest")
+              stack = cfn.describe_stacks(StackName=STACK)["Stacks"][0]
+              parameters = stack["Parameters"]
+              current = next(parameter["ParameterValue"] for parameter in parameters
+                             if parameter["ParameterKey"] == "ImageDigest")
+              if action == "status":
+                  return release_status(stack, current, digest)
+              token = event.get("requestToken", "")
+              if not isinstance(token, str) or not REQUEST_TOKEN.fullmatch(token):
+                  raise ValueError("Expected a release request token")
+              if stack["StackStatus"] not in STABLE:
+                  raise RuntimeError("Production stack must be stable before deployment")
+              verify_image(digest)
+              if current == digest:
+                  return {"status": "unchanged", "previousDigest": current}
+              changes = [
+                  {"ParameterKey": "ImageDigest", "ParameterValue": digest}
+                  if parameter["ParameterKey"] == "ImageDigest"
+                  else {"ParameterKey": parameter["ParameterKey"], "UsePreviousValue": True}
+                  for parameter in parameters
+              ]
+              cfn.update_stack(StackName=stack["StackId"], UsePreviousTemplate=True,
+                               Parameters=changes, Capabilities=["CAPABILITY_NAMED_IAM"],
+                               ClientRequestToken=token)
+              return {"status": "started", "previousDigest": current}
+
+  DeploymentCaller:
+    Type: AWS::IAM::User
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: GitHub Actions can request releases through the production deployment function.
+        must:
+          - Store its access keys only in the main-restricted deployment environment.
+          - Grant only invocation of the dedicated function.
+    Properties:
+      Path: /zyk-aws-admin/
+      UserName: !Ref AWS::StackName
+      Policies:
+        - PolicyName: invoke-production-go-deployer
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !GetAtt DeploymentFunction.Arn
+
+Outputs:
+  DeploymentCallerUserName:
+    Value: !Ref DeploymentCaller
