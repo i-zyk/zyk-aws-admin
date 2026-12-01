@@ -54,9 +54,15 @@ pnpm exec cdk diff GoGatewayProd --method=template --fail -c "gatewayNetwork=$GA
 
 构建任务使用 `go-image-production` 环境，部署分支限制为 `main`。该环境的 `AWS_ACCESS_KEY_ID` 和 `AWS_SECRET_ACCESS_KEY` 来自 `infra/go-gateway/image-publisher.yaml` 管理的专用 IAM 用户，权限仅覆盖镜像推送和摘要核对。
 
-## 部署镜像和验收
+## 部署镜像和回退
 
-核对通过后，从同一个终端在 `infra/cdk` 下执行。将 `IMAGE_DIGEST` 设置为已验证的 `linux/arm64` ECR 镜像摘要。回退镜像时传入上一版已验证的摘要。
+在 GitHub Actions 选择 **Deploy production Go gateway image**，从 `main` 手动运行，把构建摘要中的 `ImageDigest` 填到 `image_digest`。运行摘要会记录本次及上一次摘要，并在 ECS 使用指定镜像、ALB 目标健康后标记成功。回退时使用同一个工作流，输入上一次摘要。工作流接受生产构建产出的镜像和最初上线的已验证镜像。
+
+部署任务使用仅允许 `main` 的 `go-deploy-production` 环境。专用凭据只能调用 `infra/go-gateway/image-deployer.yaml` 定义的 Lambda。Lambda 使用现有 CloudFormation 模板，只修改 `ImageDigest` 参数。
+
+## 更新基础设施
+
+生产 CDK 有变更时，核对差异后在 `infra/cdk` 下执行。将 `IMAGE_DIGEST` 设置为已验证的 `linux/arm64` ECR 镜像摘要。
 
 ```bash
 DB_SECRET_ARN=$(aws secretsmanager describe-secret --secret-id zyk-go-gateway/prod/database \
