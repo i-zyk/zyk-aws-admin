@@ -100,17 +100,21 @@ const imageDigest = new CfnParameter(stack, "ImageDigest", {
 	type: "String",
 });
 
-const vpc = Vpc.fromLookup(stack, "ExistingVpc", {
-	vpcId: "vpc-0dd311364b55f5288",
-});
+const vpcId = "vpc-0dd311364b55f5288";
+const vpc = Vpc.fromLookup(stack, "ExistingVpc", { vpcId });
 const appSubnetIds = new Set([
 	"subnet-026d1d4c668fdac87",
 	"subnet-0dde07298343b2f5f",
 ]);
-const appSubnets = vpc
-	.selectSubnets({ subnetType: SubnetType.PRIVATE_WITH_EGRESS })
-	.subnets.filter((subnet) => appSubnetIds.has(subnet.subnetId));
-if (appSubnets.length !== appSubnetIds.size) {
+const { subnets } = vpc.selectSubnets({
+	subnetType: SubnetType.PRIVATE_WITH_EGRESS,
+});
+// Let CDK synthesize with its placeholder VPC before the first lookup.
+const hasVpcLookup = vpc.vpcId === vpcId;
+const appSubnets = hasVpcLookup
+	? subnets.filter((subnet) => appSubnetIds.has(subnet.subnetId))
+	: subnets;
+if (hasVpcLookup && appSubnets.length !== appSubnetIds.size) {
 	throw new Error("Expected both application private subnets");
 }
 
