@@ -10,6 +10,7 @@ dist-migrate
 .aws-sam
 build
 *.tsbuildinfo
+/infra/cdk/cdk.context.json
 
 # Generated files
 apps/web/src/routeTree.gen.ts
