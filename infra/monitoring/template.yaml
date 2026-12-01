@@ -198,7 +198,8 @@ Resources:
               }),
             );
             await synthetics.executeHttpStep(
-              'readiness (database + Go gateway)',
+              // 步骤名只能用字母、数字、连字符、下划线、点和空格
+              'readiness - database and Go gateway',
               get('/trpc/readiness'),
               expect((body) => {
                 if (trpcData(body)?.status !== 'ok') throw new Error(`unexpected readiness body: ${body.slice(0, 200)}`);
