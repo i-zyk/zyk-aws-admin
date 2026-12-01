@@ -114,6 +114,19 @@ PR 涉及应用代码、共享依赖或工作流时，会构建完整预览并�
   - 权限边界 `AppBoundary`：服务角色只能创建或修改挂了它的 IAM 角色和用户，应用栈里的角色和用户都挂着它。部署密钥泄露时，攻击者能做的事超不出这个边界（写日志、Lambda 在 VPC 里建网卡、调用 API）。
   - 工作流：Biome、类型检查、测试（PostgreSQL 18 容器）→ 打包两个函数 → `sam deploy --config-env ci --role-arn ...` → 经 `admin.izyk.online` 冒烟测试。基础栈和 CI 栈不进 CI。
   - 换部署密钥：`aws iam create-access-key --user-name <输出 DeployUserName>`，用管道把两个值分别写进 `gh secret set AWS_ACCESS_KEY_ID --env production` 和 `gh secret set AWS_SECRET_ACCESS_KEY --env production`（做法和下文 Worker 密钥一样），再删掉旧密钥。
+- **巡检与告警**（`infra/monitoring/template.yaml`，栈名 `zyk-aws-admin-monitoring`，本地手动部署）：CloudWatch Synthetics 巡检每 5 分钟从公网经 Cloudflare 访问一次网站，三步依次检查登录页、`/trpc/healthCheck` 和 `/trpc/readiness`（数据库 `SELECT 1` + Go 网关 `/ready`）。连续两次（10 分钟）失败就发邮件告警，恢复时再发一封。每次运行 $0.0012，约 $10/月。
+  - 部署（仓库是公开的，告警邮箱不写进仓库，部署时传入）：
+
+    ```bash
+    cd infra/monitoring
+    sam validate --lint
+    sam deploy --parameter-overrides AlertEmail=<你的邮箱>
+    ```
+
+    第一次部署后点一下 AWS 发来的订阅确认邮件，之后才能收到告警。刚建好时可能因为还没有巡检数据先告警一次、随后恢复，正好验证邮件通知。
+  - 巡检失败时：到 CloudWatch 控制台 → Synthetics → `zyk-admin-site` 看每次运行的报告，里面能看到是哪一步失败、返回的状态码和响应头。`readiness` 失败对外只返回 503，具体原因在 API Lambda 的日志里搜「就绪检查失败」。
+  - 巡检请求的 User-Agent 是 `zyk-aws-admin-canary/1.0`，方便在日志里认出巡检流量。User-Agent 谁都能伪造，不能单独作为放行依据：以后加 WAF 时再给巡检加一个只有它知道的密钥请求头，按这个头放行，避免巡检被自己的规则拦截。
+  - 输出 `AlertTopicArn` 已导出，其他栈的告警也可以发到这个主题。
 - 模板里会上传到 AWS 的文字（栈说明、参数说明、输出说明、资源 `Metadata`）用英文，中文在 CloudFormation 里会变成 `???`；中文说明写在 `#` 注释里。
 - **Worker 转发**：`apps/web/worker.ts` 是 Worker 的自定义入口，`/api/auth/*` 和 `/trpc/*` 由 `src/lib/backend-proxy.ts` 签名（SigV4）后转发给 `BACKEND_URL`，其他路径交给 OpenNext 生成的 Next.js。服务端渲染检查登录（`src/lib/require-session.ts`）也直接签名调用后端，不请求自己的域名；本地 `next dev` 不经过这些，仍直连 `NEXT_PUBLIC_SERVER_URL`。
   - 只转发 `accept`、`content-type`、`cookie`、`origin`、`user-agent` 五个请求头，`x-client-ip` 总是用 Cloudflare 的 `CF-Connecting-IP` 覆盖（后端登录限流按它计数）。

@@ -1,0 +1,260 @@
+AWSTemplateFormatVersion: "2010-09-09"
+# 监控栈（架构图 04「巡检与安全」）：CloudWatch Synthetics 巡检 → 告警 → SNS 邮件。
+# 本地手动部署（见 samconfig.toml），不经过 CI。
+# 会上传到 AWS 的说明文字（Description、参数说明、输出说明）用英文：中文在 CloudFormation 里会变成 ???。
+Description: >-
+  zyk-aws-admin monitoring stack: CloudWatch Synthetics canary probing the public site
+  through Cloudflare every 5 minutes, a failure alarm, and SNS email notifications.
+
+# 巡检走的是真实用户的路径：Cloudflare → Worker → API Gateway（IAM 签名）→ Lambda → RDS / Go 网关。
+# 每次运行三步，任何一步失败这次运行就算失败：
+#   1. GET /login                — Cloudflare、Worker、Next.js 页面渲染
+#   2. GET /trpc/healthCheck     — Worker 签名转发、API Gateway、Lambda
+#   3. GET /trpc/readiness       — 再加上数据库和 Go 网关（失败时 Lambda 日志里有「就绪检查失败」）
+# 费用：每次运行 $0.0012，每 5 分钟一次约 $10/月，从账户额度里扣。
+
+Parameters:
+  AlertEmail:
+    Type: String
+    # 仓库是公开的，邮箱不写进仓库，部署时传入
+    AllowedPattern: '^[^@\s]+@[^@\s]+\.[^@\s]+$'
+    Description: Email address that receives canary alarm notifications (confirm the SNS subscription once)
+
+  SiteHost:
+    Type: String
+    Default: admin.izyk.online
+    AllowedPattern: '^[a-z0-9.-]+$'
+    Description: Public hostname the canary probes
+
+  CanarySchedule:
+    Type: String
+    Default: rate(5 minutes)
+    Description: Canary schedule expression; each run costs USD 0.0012
+
+  CanaryRuntime:
+    Type: String
+    Default: syn-nodejs-puppeteer-19.1
+    Description: Synthetics runtime version
+
+Resources:
+  # ---------------------------------------------------------------- 巡检产物（截图、日志、报告）
+  CanaryArtifactsBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Delete
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      LifecycleConfiguration:
+        Rules:
+          # 每 5 分钟一份报告，只留两周
+          - Id: ExpireCanaryArtifacts
+            Status: Enabled
+            ExpirationInDays: 14
+
+  CanaryArtifactsBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref CanaryArtifactsBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: s3:*
+            Resource:
+              - !GetAtt CanaryArtifactsBucket.Arn
+              - !Sub "${CanaryArtifactsBucket.Arn}/*"
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
+
+  # ---------------------------------------------------------------- 巡检执行角色（Synthetics 文档要求的最小权限）
+  CanaryRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: canary-execution
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:PutObject
+                  - s3:GetObject
+                Resource: !Sub "${CanaryArtifactsBucket.Arn}/*"
+              - Effect: Allow
+                Action: s3:GetBucketLocation
+                Resource: !GetAtt CanaryArtifactsBucket.Arn
+              - Effect: Allow
+                Action: s3:ListAllMyBuckets
+                Resource: "*"
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/cwsyn-*"
+              - Effect: Allow
+                Action: cloudwatch:PutMetricData
+                Resource: "*"
+                Condition:
+                  StringEquals:
+                    cloudwatch:namespace: CloudWatchSynthetics
+
+  # ---------------------------------------------------------------- 巡检
+  SiteCanary:
+    Type: AWS::Synthetics::Canary
+    Properties:
+      Name: zyk-admin-site
+      RuntimeVersion: !Ref CanaryRuntime
+      ExecutionRoleArn: !GetAtt CanaryRole.Arn
+      ArtifactS3Location: !Sub "s3://${CanaryArtifactsBucket}/canary"
+      StartCanaryAfterCreation: true
+      Schedule:
+        Expression: !Ref CanarySchedule
+      RunConfig:
+        TimeoutInSeconds: 60
+        EnvironmentVariables:
+          SITE_HOST: !Ref SiteHost
+      SuccessRetentionPeriod: 7
+      FailureRetentionPeriod: 14
+      Code:
+        Handler: index.handler
+        Script: |
+          const synthetics = require('@aws/synthetics-puppeteer');
+
+          // 任何一步失败都继续跑完剩下的步骤，报告里能看到是哪一步坏了；有失败时这次运行仍算失败
+          synthetics.getConfiguration().setConfig({
+            continueOnHttpStepFailure: true,
+            includeResponseHeaders: true,
+            includeRequestHeaders: true,
+          });
+
+          const host = process.env.SITE_HOST;
+
+          // 带上可识别的 User-Agent，日志和以后的 WAF 规则能认出巡检流量
+          const get = (path) => ({
+            hostname: host,
+            method: 'GET',
+            path,
+            port: 443,
+            protocol: 'https:',
+            headers: { 'User-Agent': 'zyk-aws-admin-canary/1.0' },
+          });
+
+          // 校验状态码，再把响应体交给 check 校验内容
+          const expect = (check) => async (res) =>
+            new Promise((resolve, reject) => {
+              let body = '';
+              res.on('data', (chunk) => { body += chunk; });
+              res.on('end', () => {
+                if (res.statusCode !== 200) {
+                  reject(new Error(`HTTP ${res.statusCode}: ${body.slice(0, 200)}`));
+                  return;
+                }
+                try {
+                  check(body);
+                  resolve();
+                } catch (error) {
+                  reject(error);
+                }
+              });
+              res.on('error', reject);
+            });
+
+          const trpcData = (body) => JSON.parse(body).result.data;
+
+          exports.handler = async () => {
+            await synthetics.executeHttpStep(
+              'login page',
+              get('/login'),
+              expect((body) => {
+                if (!body.includes('</html>')) throw new Error('login page is not a complete HTML document');
+              }),
+            );
+            await synthetics.executeHttpStep(
+              'api health',
+              get('/trpc/healthCheck'),
+              expect((body) => {
+                if (trpcData(body) !== 'OK') throw new Error(`unexpected healthCheck body: ${body.slice(0, 200)}`);
+              }),
+            );
+            await synthetics.executeHttpStep(
+              // 步骤名只能用字母、数字、连字符、下划线、点和空格
+              'readiness - database and Go gateway',
+              get('/trpc/readiness'),
+              expect((body) => {
+                if (trpcData(body)?.status !== 'ok') throw new Error(`unexpected readiness body: ${body.slice(0, 200)}`);
+              }),
+            );
+            console.log('all checks passed');
+          };
+
+  # ---------------------------------------------------------------- 告警与通知
+  AlertTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      DisplayName: zyk-aws-admin alerts
+      # 不加密：用 AWS 托管的 alias/aws/sns 加密后，CloudWatch 告警无法发布到主题（静默失败）。
+      # 告警内容不敏感；以后需要加密要换成客户管理的 KMS 密钥并授权 cloudwatch.amazonaws.com。
+
+  AlertEmailSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref AlertTopic
+      Protocol: email
+      Endpoint: !Ref AlertEmail
+
+  # 连续两次运行（10 分钟）失败才告警，偶发一次网络抖动不打扰。
+  # 巡检本身停了（没有数据）也算失败：巡检坏掉和网站坏掉一样需要知道。
+  # 刚创建时可能因为还没有数据先告警一次、随后恢复，正好验证邮件通知能收到。
+  CanaryFailingAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-site-canary-failing"
+      AlarmDescription: !Sub "Synthetics canary ${SiteCanary} failed twice in a row (login page, API health or readiness). Check the canary run report in the CloudWatch console."
+      Namespace: CloudWatchSynthetics
+      MetricName: SuccessPercent
+      Dimensions:
+        - Name: CanaryName
+          Value: !Ref SiteCanary
+      Statistic: Average
+      Period: 300
+      EvaluationPeriods: 2
+      DatapointsToAlarm: 2
+      Threshold: 100
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: breaching
+      AlarmActions: [!Ref AlertTopic]
+      OKActions: [!Ref AlertTopic]
+
+Outputs:
+  CanaryName:
+    Description: Synthetics canary name
+    Value: !Ref SiteCanary
+  AlertTopicArn:
+    Description: SNS topic for operational alerts; other stacks can send alarms here
+    Value: !Ref AlertTopic
+    Export:
+      Name: !Sub "${AWS::StackName}-AlertTopicArn"
+  CanaryArtifactsBucketName:
+    Description: Bucket holding canary screenshots, logs and reports
+    Value: !Ref CanaryArtifactsBucket

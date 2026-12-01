@@ -1,0 +1,17 @@
+# 监控栈部署配置。告警邮箱不写在这里（仓库是公开的），每次部署时传入：
+#   cd infra/monitoring
+#   sam deploy --parameter-overrides AlertEmail=you@example.com
+# 第一次部署后，邮箱会收到 AWS 的订阅确认邮件，点一次链接才开始收告警。
+version = 0.1
+
+[default.validate.parameters]
+lint = true
+
+[default.deploy.parameters]
+stack_name = "zyk-aws-admin-monitoring"
+region = "us-east-2"
+profile = "zyk-iam"
+capabilities = "CAPABILITY_IAM"
+confirm_changeset = true
+fail_on_empty_changeset = false
+tags = "Project=\"zyk-aws-admin\" Stack=\"monitoring\""
