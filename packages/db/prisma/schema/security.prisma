@@ -1,0 +1,24 @@
+/// 安全计数：按 (kind, key) 的固定窗口计数，原子自增，见 packages/auth/src/security.ts。
+/// 目前只有登录失败计数（kind = "login-failure"，key = 用户 IP）。
+/// 时间用毫秒时间戳（BIGINT），和 rateLimit 表一样，避免原生 SQL 里的时区换算。
+model SecurityCounter {
+  kind          String
+  key           String
+  windowStartMs BigInt
+  count         Int
+
+  @@id([kind, key])
+  @@index([windowStartMs])
+  @@map("security_counter")
+}
+
+/// 业务黑名单：blockedUntil 之前，这个 IP 的 /trpc 和 /api/auth 请求都返回 403（apps/server/src/app.ts）。
+/// 同时会通过 EventBridge 同步到 AWS WAF 的黑名单 IP 集合（infra/security）。
+model BlockedIp {
+  ip           String   @id
+  reason       String
+  blockedUntil DateTime
+  createdAt    DateTime @default(now())
+
+  @@map("blocked_ip")
+}

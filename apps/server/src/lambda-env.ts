@@ -25,6 +25,12 @@ const lambdaEnvSchema = z.object({
 		z.string().regex(previewIdPattern).optional()
 	),
 	GO_GATEWAY_URL: optionalString.pipe(z.url().optional()),
+	SECURITY_EVENT_BUS_NAME: optionalString.pipe(
+		z
+			.string()
+			.regex(/^[A-Za-z0-9._-]{1,256}$/)
+			.optional()
+	),
 });
 
 export function parseLambdaEnv(

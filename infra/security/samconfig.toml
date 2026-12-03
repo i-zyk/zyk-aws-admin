@@ -1,0 +1,16 @@
+# 安全事件栈部署配置。依赖 WAF 栈（黑名单 IP 集合）和监控栈（告警主题）的导出值，要在它们之后部署：
+#   cd infra/security
+#   sam deploy
+version = 0.1
+
+[default.validate.parameters]
+lint = true
+
+[default.deploy.parameters]
+stack_name = "zyk-aws-admin-security"
+region = "us-east-2"
+profile = "zyk-iam"
+capabilities = "CAPABILITY_IAM"
+confirm_changeset = true
+fail_on_empty_changeset = false
+tags = "Project=\"zyk-aws-admin\" Stack=\"security\""

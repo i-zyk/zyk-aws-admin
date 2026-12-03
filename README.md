@@ -156,6 +156,22 @@ PR 涉及应用代码、共享依赖或工作流时，会构建完整预览并�
     ```
 
   - 更换巡检密钥：`aws secretsmanager put-secret-value --secret-id zyk-aws-admin/canary-token --secret-string <新值>`，再运行一次脚本。新值只能是字母和数字。
+- **业务黑名单**（`packages/auth/src/security.ts` + `infra/security/template.yaml`，栈名 `zyk-aws-admin-security`，本地手动部署）：同一 IP 15 分钟内登录失败 20 次，就拉黑 1 小时。
+  1. Better Auth 的后置钩子统计密码错误。计数用一条 `INSERT … ON CONFLICT DO UPDATE … RETURNING` 原子完成，多个 Lambda 实例并发也只会拉黑一次。IP 只认 Worker 写入的 `x-client-ip`。
+  2. 达到阈值时写进 `blocked_ip` 表。之后这个 IP 访问 `/trpc/*` 和 `/api/auth/*` 一律 403（`apps/server/src/app.ts`），应用层立即生效。
+  3. 同时发一个事件到 EventBridge 总线 `zyk-aws-admin-security`（source `zyk-aws-admin.auth`，detail-type `IP Blocked`）。总线上的事件存档 30 天，可以回放。
+  4. 规则触发黑名单 Lambda `zyk-aws-admin-blocklist`：把 IP 加进 AWS WAF 的黑名单 IP 集合；用 EventBridge Scheduler 在到期时调用自己，把 IP 移出集合；给告警主题发邮件。
+
+  只有生产 Lambda 配置了总线名（API 栈参数 `SecurityEventBusName`），本地和 PR 预览只记日志。CI 栈的权限边界只允许往这一个总线发事件。
+  - 部署顺序：先 WAF 栈和监控栈（安全栈引用它们的导出值），再 `cd infra/security && sam deploy`，最后部署 API 栈。
+  - 手动验证整条链路（不经过应用，测试 IP 用文档专用网段）：
+
+    ```bash
+    UNTIL=$(date -u -v+3M +%Y-%m-%dT%H:%M:%S.000Z)
+    aws events put-events --entries "[{\"EventBusName\":\"zyk-aws-admin-security\",\"Source\":\"zyk-aws-admin.auth\",\"DetailType\":\"IP Blocked\",\"Detail\":\"{\\\"type\\\":\\\"ip-blocked\\\",\\\"ip\\\":\\\"203.0.113.250\\\",\\\"failures\\\":20,\\\"reason\\\":\\\"login-failures\\\",\\\"blockedUntil\\\":\\\"$UNTIL\\\"}\"}]"
+    ```
+
+    之后 WAF 黑名单 IP 集合里会出现 `203.0.113.250/32`，Scheduler 分组 `zyk-aws-admin-blocklist` 里有一个解封任务，告警邮箱收到一封邮件；3 分钟后 IP 被移出集合，任务自动删除。
 - 模板里会上传到 AWS 的文字（栈说明、参数说明、输出说明、资源 `Metadata`）用英文，中文在 CloudFormation 里会变成 `???`；中文说明写在 `#` 注释里。
 - **Worker 转发**：`apps/web/worker.ts` 是 Worker 的自定义入口，`/api/auth/*` 和 `/trpc/*` 由 `src/lib/backend-proxy.ts` 签名（SigV4）后转发给 `BACKEND_URL`，其他路径交给 OpenNext 生成的 Next.js。服务端渲染检查登录（`src/lib/require-session.ts`）也直接签名调用后端，不请求自己的域名；本地 `next dev` 不经过这些，仍直连 `NEXT_PUBLIC_SERVER_URL`。
   - 只转发 `accept`、`content-type`、`cookie`、`origin`、`user-agent` 五个请求头，`x-client-ip` 总是用 Cloudflare 的 `CF-Connecting-IP` 覆盖（后端登录限流按它计数）。

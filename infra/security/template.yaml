@@ -1,0 +1,282 @@
+AWSTemplateFormatVersion: "2010-09-09"
+# 安全事件栈（架构图 04「巡检与安全」的业务黑名单）：EventBridge 总线 → 规则 → 黑名单 Lambda。
+# 本地手动部署（见 samconfig.toml），不经过 CI。依赖 WAF 栈和监控栈的导出值，要在它们之后部署。
+# 会上传到 AWS 的说明文字（Description、参数说明、输出说明）用英文：中文在 CloudFormation 里会变成 ???。
+Description: >-
+  zyk-aws-admin security events: EventBridge bus for app security events, a rule that
+  syncs blocked IPs to the AWS WAF blocklist, scheduled unblocking and email alerts.
+
+# 流程：
+#   API Lambda 发现同一 IP 15 分钟内登录失败 20 次 → 写数据库黑名单（应用层立即生效）
+#     → PutEvents 到本栈的总线（source zyk-aws-admin.auth，detail-type「IP Blocked」）
+#     → 规则 IpBlockedRule → BlocklistFunction：
+#         1. 把 IP 加进 WAF 栈的黑名单 IP 集合（Go 网关的 ALB 上也拦）
+#         2. 用 EventBridge Scheduler 建一个到期时间的一次性任务，到时再调用本函数把 IP 移出集合
+#         3. 发邮件到监控栈的告警主题
+#   总线上的事件存档 30 天，可以在控制台回放。
+# 费用：事件、规则、Lambda、Scheduler 都按调用计费，这里的量几乎为零。
+
+Parameters:
+  WafStackName:
+    Type: String
+    Default: zyk-aws-admin-waf
+    Description: Stack exporting the blocklist IP set ARNs
+  MonitoringStackName:
+    Type: String
+    Default: zyk-aws-admin-monitoring
+    Description: Stack exporting the alert SNS topic ARN
+
+Resources:
+  # ---------------------------------------------------------------- 事件总线
+  # 名字固定：API 栈的 SecurityEventBusName 参数、CI 栈的权限边界都按这个名字授权
+  SecurityEventBus:
+    Type: AWS::Events::EventBus
+    Properties:
+      Name: zyk-aws-admin-security
+      Description: Security events from the zyk-aws-admin API
+
+  # 存档：出问题时可以在 EventBridge 控制台把事件回放到总线上
+  SecurityEventArchive:
+    Type: AWS::Events::Archive
+    Properties:
+      ArchiveName: zyk-aws-admin-security
+      Description: All security events, kept for replay and auditing
+      SourceArn: !GetAtt SecurityEventBus.Arn
+      RetentionDays: 30
+
+  IpBlockedRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Description: Sync IPs blocked by the app to the AWS WAF blocklist
+      EventBusName: !Ref SecurityEventBus
+      # 和 apps/server/src/security-events.ts 的 SECURITY_EVENT_SOURCE、DETAIL_TYPES 一致
+      EventPattern:
+        source: [zyk-aws-admin.auth]
+        detail-type: [IP Blocked]
+      Targets:
+        - Id: blocklist-function
+          Arn: !GetAtt BlocklistFunction.Arn
+          RetryPolicy:
+            MaximumRetryAttempts: 10
+            MaximumEventAgeInSeconds: 3600
+
+  IpBlockedRulePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref BlocklistFunction
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt IpBlockedRule.Arn
+
+  # ---------------------------------------------------------------- 到期解封
+  UnblockScheduleGroup:
+    Type: AWS::Scheduler::ScheduleGroup
+    Properties:
+      Name: zyk-aws-admin-blocklist
+
+  SchedulerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: scheduler.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: invoke-blocklist-function
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                # 用函数名拼 ARN，不引用函数资源：函数的角色要引用这个角色，直接引用会形成循环依赖
+                Resource: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:zyk-aws-admin-blocklist"
+
+  # ---------------------------------------------------------------- 黑名单 Lambda
+  BlocklistFunctionLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    Properties:
+      LogGroupName: /aws/lambda/zyk-aws-admin-blocklist
+      RetentionInDays: 30
+
+  BlocklistFunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: blocklist
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub "${BlocklistFunctionLogGroup.Arn}"
+              - Effect: Allow
+                Action:
+                  - wafv2:GetIPSet
+                  - wafv2:UpdateIPSet
+                Resource:
+                  - Fn::ImportValue: !Sub "${WafStackName}-BlocklistIpv4Arn"
+                  - Fn::ImportValue: !Sub "${WafStackName}-BlocklistIpv6Arn"
+              - Effect: Allow
+                Action:
+                  - scheduler:CreateSchedule
+                  - scheduler:UpdateSchedule
+                Resource: !Sub "arn:${AWS::Partition}:scheduler:${AWS::Region}:${AWS::AccountId}:schedule/${UnblockScheduleGroup}/*"
+              - Effect: Allow
+                Action: iam:PassRole
+                Resource: !GetAtt SchedulerRole.Arn
+                Condition:
+                  StringEquals:
+                    iam:PassedToService: scheduler.amazonaws.com
+              - Effect: Allow
+                Action: sns:Publish
+                Resource:
+                  Fn::ImportValue: !Sub "${MonitoringStackName}-AlertTopicArn"
+
+  BlocklistFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: zyk-aws-admin-blocklist
+      Description: Adds blocked IPs to the AWS WAF blocklist and removes them when the block expires
+      Runtime: python3.13
+      Architectures: [arm64]
+      Handler: index.handler
+      Role: !GetAtt BlocklistFunctionRole.Arn
+      Timeout: 30
+      MemorySize: 128
+      LoggingConfig:
+        LogGroup: !Ref BlocklistFunctionLogGroup
+      Environment:
+        Variables:
+          IPV4_SET_ARN:
+            Fn::ImportValue: !Sub "${WafStackName}-BlocklistIpv4Arn"
+          IPV6_SET_ARN:
+            Fn::ImportValue: !Sub "${WafStackName}-BlocklistIpv6Arn"
+          SCHEDULE_GROUP: !Ref UnblockScheduleGroup
+          SCHEDULER_ROLE_ARN: !GetAtt SchedulerRole.Arn
+          ALERT_TOPIC_ARN:
+            Fn::ImportValue: !Sub "${MonitoringStackName}-AlertTopicArn"
+      Code:
+        ZipFile: |
+          # 两种调用：
+          #   EventBridge 规则（detail-type「IP Blocked」）→ 加进 WAF 黑名单、定时解封、发邮件
+          #   Scheduler 到期任务（{"action": "unblock", "ip": ...}）→ 移出 WAF 黑名单
+          import ipaddress
+          import json
+          import os
+          import re
+          import time
+          from datetime import datetime, timezone
+
+          import boto3
+
+          wafv2 = boto3.client("wafv2")
+          scheduler = boto3.client("scheduler")
+          sns = boto3.client("sns")
+
+          LOCK_RETRIES = 5
+
+
+          def ip_set_of(address):
+              """IP 地址对应的 IP 集合（名字和 ID 从 ARN 里取）和要写入的 CIDR"""
+              arn = os.environ["IPV4_SET_ARN" if address.version == 4 else "IPV6_SET_ARN"]
+              _, name, set_id = arn.rsplit("/", 2)
+              return name, set_id, f"{address}/{address.max_prefixlen}"
+
+
+          def change_ip_set(address, add):
+              """加入或移出 IP 集合。UpdateIPSet 要带上次读取的 LockToken，被别人抢先改了就重读重试"""
+              name, set_id, cidr = ip_set_of(address)
+              for attempt in range(LOCK_RETRIES):
+                  current = wafv2.get_ip_set(Name=name, Scope="REGIONAL", Id=set_id)
+                  addresses = set(current["IPSet"]["Addresses"])
+                  updated = addresses | {cidr} if add else addresses - {cidr}
+                  if updated == addresses:
+                      return False
+                  try:
+                      wafv2.update_ip_set(
+                          Name=name, Scope="REGIONAL", Id=set_id,
+                          Addresses=sorted(updated), LockToken=current["LockToken"],
+                      )
+                      return True
+                  except wafv2.exceptions.WAFOptimisticLockException:
+                      time.sleep(0.2 * (attempt + 1))
+              raise RuntimeError(f"IP set {name} kept changing, giving up")
+
+
+          def schedule_unblock(address, blocked_until, function_arn):
+              """每个 IP 一个固定名字的一次性任务：再次拉黑时更新到新的到期时间，不会提前解封"""
+              name = "unblock-" + re.sub(r"[^0-9A-Za-z]", "-", str(address))
+              at = blocked_until.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+              request = dict(
+                  Name=name,
+                  GroupName=os.environ["SCHEDULE_GROUP"],
+                  ScheduleExpression=f"at({at})",
+                  ScheduleExpressionTimezone="UTC",
+                  FlexibleTimeWindow={"Mode": "OFF"},
+                  ActionAfterCompletion="DELETE",
+                  Target={
+                      "Arn": function_arn,
+                      "RoleArn": os.environ["SCHEDULER_ROLE_ARN"],
+                      "Input": json.dumps({"action": "unblock", "ip": str(address)}),
+                  },
+              )
+              try:
+                  scheduler.create_schedule(**request)
+              except scheduler.exceptions.ConflictException:
+                  scheduler.update_schedule(**request)
+
+
+          def handler(event, context):
+              if event.get("action") == "unblock":
+                  address = ipaddress.ip_address(event["ip"])
+                  removed = change_ip_set(address, add=False)
+                  print(json.dumps({"action": "unblock", "ip": str(address), "removed": removed}))
+                  return
+
+              detail = event["detail"]
+              address = ipaddress.ip_address(detail["ip"])
+              blocked_until = datetime.fromisoformat(detail["blockedUntil"].replace("Z", "+00:00"))
+              added = change_ip_set(address, add=True)
+              schedule_unblock(address, blocked_until, context.invoked_function_arn)
+              print(json.dumps({"action": "block", "ip": str(address), "added": added,
+                                "blockedUntil": detail["blockedUntil"]}))
+              sns.publish(
+                  TopicArn=os.environ["ALERT_TOPIC_ARN"],
+                  Subject="zyk-aws-admin: IP blocked",
+                  Message=(
+                      f"IP {address} failed to sign in {detail['failures']} times within 15 minutes "
+                      f"and is blocked until {detail['blockedUntil']} (UTC).\n\n"
+                      "The app rejects its /trpc and /api/auth requests, and the AWS WAF blocklist "
+                      "on the Go gateway ALBs contains it. It is unblocked automatically."
+                  ),
+              )
+
+Outputs:
+  SecurityEventBusName:
+    Description: EventBridge bus the API Lambda sends security events to
+    Value: !Ref SecurityEventBus
+  SecurityEventBusArn:
+    Description: ARN of the security event bus
+    Value: !GetAtt SecurityEventBus.Arn
+  BlocklistFunctionName:
+    Description: Lambda that syncs blocked IPs to AWS WAF
+    Value: !Ref BlocklistFunction

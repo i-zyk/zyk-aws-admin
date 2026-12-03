@@ -2,6 +2,14 @@ import { expo } from "@better-auth/expo";
 import type { Database } from "@zyk-aws-admin/db";
 import { betterAuth } from "better-auth";
 import { prismaAdapter } from "better-auth/adapters/prisma";
+import { createAuthMiddleware, isAPIError } from "better-auth/api";
+
+import {
+	CLIENT_IP_HEADER,
+	clientIpFromHeaders,
+	recordLoginFailure,
+	type SecurityEventHandler,
+} from "./security";
 
 export interface AuthConfig {
 	BETTER_AUTH_SECRET: string;
@@ -13,18 +21,39 @@ export interface AuthConfig {
 export const AUTH_RATE_LIMIT_WINDOW_SECONDS = 60;
 /** 注册、登录每个窗口内同一 IP 允许的请求次数 */
 export const AUTH_RATE_LIMIT_MAX_REQUESTS = 5;
-/**
- * 生产环境由 Cloudflare Worker 写入的真实客户端 IP（取自 CF-Connecting-IP，会覆盖客户端自带的同名请求头）。
- * 经过 Worker 和 API Gateway 后，x-forwarded-for 只剩 Cloudflare 的出口 IP，不能用来区分用户。
- * 没有这个请求头时（本地开发、测试）退回 x-forwarded-for。
- */
-export const CLIENT_IP_HEADER = "x-client-ip";
+export interface CreateAuthOptions {
+	desktopOrigins?: readonly string[];
+	/** 安全事件（IP 被拉黑）的处理，生产环境发到 EventBridge；不传时只记日志 */
+	onSecurityEvent?: SecurityEventHandler;
+}
+
+const SIGN_IN_EMAIL_PATH = "/sign-in/email";
 
 export function createAuth(
 	env: AuthConfig,
 	database: Database,
-	desktopOrigins: readonly string[] = []
+	{ desktopOrigins = [], onSecurityEvent }: CreateAuthOptions = {}
 ) {
+	/** 登录失败（邮箱或密码错误）计数，达到阈值时拉黑 IP 并发出事件；出错只记日志，不影响登录响应 */
+	const countLoginFailure = async (headers: Headers | undefined) => {
+		const ip = headers ? clientIpFromHeaders(headers) : undefined;
+		if (!ip) {
+			return;
+		}
+		try {
+			const event = await recordLoginFailure(database, ip);
+			if (event) {
+				console.warn("IP 登录失败次数过多，已拉黑", {
+					blockedUntil: event.blockedUntil,
+					failures: event.failures,
+				});
+				await onSecurityEvent?.(event);
+			}
+		} catch (error) {
+			console.error("登录失败计数或拉黑出错", error);
+		}
+	};
+
 	return betterAuth({
 		advanced: {
 			// 页面和接口同一个域名（Worker 统一入口），Cookie 是第一方的，用 lax 即可
@@ -42,6 +71,18 @@ export function createAuth(
 			provider: "postgresql",
 		}),
 		emailAndPassword: { enabled: true },
+		hooks: {
+			after: createAuthMiddleware(async (ctx) => {
+				const { returned } = ctx.context;
+				if (
+					ctx.path === SIGN_IN_EMAIL_PATH &&
+					isAPIError(returned) &&
+					returned.status === "UNAUTHORIZED"
+				) {
+					await countLoginFailure(ctx.headers);
+				}
+			}),
+		},
 		plugins: [expo()],
 		// 开发环境也开启限流（默认只在生产开启）；注册、登录各自按 IP 计数。
 		// 计数存数据库：Lambda 多个实例、实例重启之间都共享同一份计数

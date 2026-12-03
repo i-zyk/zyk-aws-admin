@@ -40,7 +40,7 @@ Resources:
       com.aws.cloudformation.Context:
         why: Upper bound for every IAM role and user in the app stack
         must:
-          - Only what the app needs (Lambda logs, Lambda VPC ENIs, invoking the HTTP API); widening it widens what a leaked CI key can do
+          - Only what the app needs (Lambda logs, Lambda VPC ENIs, invoking the HTTP API, sending to the security event bus); widening it widens what a leaked CI key can do
     Properties:
       Path: /zyk-aws-admin/
       Description: Permissions boundary for zyk-aws-admin app stack identities
@@ -71,6 +71,11 @@ Resources:
             Effect: Allow
             Action: execute-api:Invoke
             Resource: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:*"
+          # API Lambda 把安全事件（IP 被拉黑）发到安全总线（infra/security），只能发这一个总线
+          - Sid: PutSecurityEvents
+            Effect: Allow
+            Action: events:PutEvents
+            Resource: !Sub "arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:event-bus/zyk-aws-admin-security"
 
   # CodeDeploy 角色由 CI 栈创建，应用栈只能把它交给 CodeDeploy。
   ApiCodeDeployRole:
