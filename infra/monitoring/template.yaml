@@ -118,6 +118,22 @@ Resources:
                 Condition:
                   StringEquals:
                     cloudwatch:namespace: CloudWatchSynthetics
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref CanaryTokenSecret
+
+  # ---------------------------------------------------------------- 巡检密钥（Cloudflare WAF 放行巡检用）
+  # 巡检每个请求都带 x-canary-token 头，Cloudflare 的放行规则比对这个值（infra/cloudflare/apply-waf.py 下发）。
+  # 只有巡检和 Cloudflare 规则知道它；Worker 不转发这个头，AWS 后端看不到。
+  # 更换：aws secretsmanager put-secret-value 写入新值，再运行一次 apply-waf.py。
+  CanaryTokenSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: zyk-aws-admin/canary-token
+      Description: Shared secret the canary sends in x-canary-token so the Cloudflare WAF lets it through
+      GenerateSecretString:
+        PasswordLength: 40
+        ExcludePunctuation: true
 
   # ---------------------------------------------------------------- 巡检
   SiteCanary:
@@ -134,30 +150,46 @@ Resources:
         TimeoutInSeconds: 60
         EnvironmentVariables:
           SITE_HOST: !Ref SiteHost
+          CANARY_TOKEN_SECRET_ARN: !Ref CanaryTokenSecret
       SuccessRetentionPeriod: 7
       FailureRetentionPeriod: 14
       Code:
         Handler: index.handler
         Script: |
           const synthetics = require('@aws/synthetics-puppeteer');
+          const { SecretsManagerClient, GetSecretValueCommand } = require('@aws-sdk/client-secrets-manager');
 
-          // 任何一步失败都继续跑完剩下的步骤，报告里能看到是哪一步坏了；有失败时这次运行仍算失败
+          const TOKEN_HEADER = 'x-canary-token';
+
+          // 任何一步失败都继续跑完剩下的步骤，报告里能看到是哪一步坏了；有失败时这次运行仍算失败。
+          // 请求头里有巡检密钥：报告不记录请求头，日志里这个头的值也打码
           synthetics.getConfiguration().setConfig({
             continueOnHttpStepFailure: true,
             includeResponseHeaders: true,
-            includeRequestHeaders: true,
+            includeRequestHeaders: false,
+            restrictedHeaders: [TOKEN_HEADER],
           });
 
           const host = process.env.SITE_HOST;
+          const secrets = new SecretsManagerClient({});
 
-          // 带上可识别的 User-Agent，日志和以后的 WAF 规则能认出巡检流量
-          const get = (path) => ({
+          // 巡检密钥：Cloudflare WAF 按它放行巡检（User-Agent 可以伪造，不能单独作为放行依据）
+          const loadCanaryToken = async () => {
+            const { SecretString } = await secrets.send(
+              new GetSecretValueCommand({ SecretId: process.env.CANARY_TOKEN_SECRET_ARN }),
+            );
+            if (!SecretString) throw new Error('canary token secret is empty');
+            return SecretString;
+          };
+
+          // 带上可识别的 User-Agent，日志里能认出巡检流量
+          const get = (path, token) => ({
             hostname: host,
             method: 'GET',
             path,
             port: 443,
             protocol: 'https:',
-            headers: { 'User-Agent': 'zyk-aws-admin-canary/1.0' },
+            headers: { 'User-Agent': 'zyk-aws-admin-canary/1.0', [TOKEN_HEADER]: token },
           });
 
           // 校验状态码，再把响应体交给 check 校验内容
@@ -183,16 +215,17 @@ Resources:
           const trpcData = (body) => JSON.parse(body).result.data;
 
           exports.handler = async () => {
+            const token = await loadCanaryToken();
             await synthetics.executeHttpStep(
               'login page',
-              get('/login'),
+              get('/login', token),
               expect((body) => {
                 if (!body.includes('</html>')) throw new Error('login page is not a complete HTML document');
               }),
             );
             await synthetics.executeHttpStep(
               'api health',
-              get('/trpc/healthCheck'),
+              get('/trpc/healthCheck', token),
               expect((body) => {
                 if (trpcData(body) !== 'OK') throw new Error(`unexpected healthCheck body: ${body.slice(0, 200)}`);
               }),
@@ -200,7 +233,7 @@ Resources:
             await synthetics.executeHttpStep(
               // 步骤名只能用字母、数字、连字符、下划线、点和空格
               'readiness - database and Go gateway',
-              get('/trpc/readiness'),
+              get('/trpc/readiness', token),
               expect((body) => {
                 if (trpcData(body)?.status !== 'ok') throw new Error(`unexpected readiness body: ${body.slice(0, 200)}`);
               }),
