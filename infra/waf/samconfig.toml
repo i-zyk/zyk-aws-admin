@@ -1,0 +1,18 @@
+# AWS WAF 栈部署配置。两个 ALB 的 ARN 部署时查出来传入：
+#   cd infra/waf
+#   PROD_ALB=$(aws elbv2 describe-load-balancers --names zyk-go-gateway-prod --query 'LoadBalancers[0].LoadBalancerArn' --output text)
+#   DEV_ALB=$(aws elbv2 describe-load-balancers --names zyk-go-gateway-dev --query 'LoadBalancers[0].LoadBalancerArn' --output text)
+#   sam deploy --parameter-overrides ProdAlbArn=$PROD_ALB DevAlbArn=$DEV_ALB RuleAction=Count
+# 观察确认没有误判后，把 RuleAction 改成 Block 再部署一次。
+version = 0.1
+
+[default.validate.parameters]
+lint = true
+
+[default.deploy.parameters]
+stack_name = "zyk-aws-admin-waf"
+region = "us-east-2"
+profile = "zyk-iam"
+confirm_changeset = true
+fail_on_empty_changeset = false
+tags = "Project=\"zyk-aws-admin\" Stack=\"waf\""

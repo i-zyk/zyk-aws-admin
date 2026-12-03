@@ -127,6 +127,23 @@ PR 涉及应用代码、共享依赖或工作流时，会构建完整预览并�
   - 巡检失败时：到 CloudWatch 控制台 → Synthetics → `zyk-admin-site` 看每次运行的报告，里面能看到是哪一步失败、返回的状态码和响应头。`readiness` 失败对外只返回 503，具体原因在 API Lambda 的日志里搜「就绪检查失败」。
   - 巡检请求的 User-Agent 是 `zyk-aws-admin-canary/1.0`，方便在日志里认出巡检流量。User-Agent 谁都能伪造，不能单独作为放行依据：以后加 WAF 时再给巡检加一个只有它知道的密钥请求头，按这个头放行，避免巡检被自己的规则拦截。
   - 输出 `AlertTopicArn` 已导出，其他栈的告警也可以发到这个主题。
+- **AWS WAF**（`infra/waf/template.yaml`，栈名 `zyk-aws-admin-waf`，本地手动部署）：一个 Web ACL 同时挂在 Go 网关的生产和预览两个内网 ALB 上。AWS WAF 不支持 HTTP API，公网入口的防护交给 Cloudflare WAF。规则依次是：
+  1. 业务黑名单 IP 集合（IPv4、IPv6 各一个），始终拦截；
+  2. 按用户 IP 限流，默认 5 分钟 300 次；
+  3. AWS 托管规则：Core Rule Set（OWASP Top 10）、Known Bad Inputs、SQL 注入。
+
+  Lambda 调 Go 网关时把用户真实 IP 放在 `X-Client-IP` 请求头里（来自 Worker 写入的 `x-client-ip`，见 `apps/server/src/context.ts`），黑名单和限流都按这个头识别用户。被拦截时 ALB 返回 403，Go 客户端转成 `FORBIDDEN` / `REQUEST_BLOCKED`，前端提示「请求被安全策略拦截」。约 $10/月。
+  - 部署（`RuleAction=Count` 只记录不拦截，确认没有误判后改成 `Block` 再部署一次）：
+
+    ```bash
+    cd infra/waf
+    sam validate --lint
+    PROD_ALB=$(aws elbv2 describe-load-balancers --names zyk-go-gateway-prod --query 'LoadBalancers[0].LoadBalancerArn' --output text)
+    DEV_ALB=$(aws elbv2 describe-load-balancers --names zyk-go-gateway-dev --query 'LoadBalancers[0].LoadBalancerArn' --output text)
+    sam deploy --parameter-overrides ProdAlbArn=$PROD_ALB DevAlbArn=$DEV_ALB RuleAction=Count
+    ```
+
+  - 请求日志在 CloudWatch Logs 的 `aws-waf-logs-zyk-aws-admin-go-gateway`（保留 14 天），每条规则在 CloudWatch 指标 `AWS/WAFV2` 下有命中数。
 - 模板里会上传到 AWS 的文字（栈说明、参数说明、输出说明、资源 `Metadata`）用英文，中文在 CloudFormation 里会变成 `???`；中文说明写在 `#` 注释里。
 - **Worker 转发**：`apps/web/worker.ts` 是 Worker 的自定义入口，`/api/auth/*` 和 `/trpc/*` 由 `src/lib/backend-proxy.ts` 签名（SigV4）后转发给 `BACKEND_URL`，其他路径交给 OpenNext 生成的 Next.js。服务端渲染检查登录（`src/lib/require-session.ts`）也直接签名调用后端，不请求自己的域名；本地 `next dev` 不经过这些，仍直连 `NEXT_PUBLIC_SERVER_URL`。
   - 只转发 `accept`、`content-type`、`cookie`、`origin`、`user-agent` 五个请求头，`x-client-ip` 总是用 Cloudflare 的 `CF-Connecting-IP` 覆盖（后端登录限流按它计数）。
