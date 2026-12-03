@@ -8,6 +8,13 @@ const GO_REQUEST_TIMEOUT_MS = 8000;
 const GO_READY_TIMEOUT_MS = 3000;
 const HTTP_NOT_FOUND = 404;
 const HTTP_BAD_REQUEST = 400;
+const HTTP_FORBIDDEN = 403;
+
+/**
+ * 用户真实 IP 的请求头。Go 网关前面的 AWS WAF 按它限流、查黑名单（ForwardedIPConfig），
+ * 不带的话 WAF 看到的都是 Lambda 自己的内网地址。
+ */
+export const GO_CLIENT_IP_HEADER = "X-Client-IP";
 
 const recordSchema = z.object({
 	created_at: z.iso.datetime({ offset: true }),
@@ -18,22 +25,35 @@ const recordSchema = z.object({
 const goGatewayUnavailable = (message: string, cause?: unknown) =>
 	new TRPCError({ cause, code: "BAD_GATEWAY", message });
 
+export type GoRecord = z.infer<typeof recordSchema>;
+
 interface GoGatewayClientOptions {
 	baseUrl?: string;
+	/** 发起这次请求的用户 IP，由 withClientIp 设置 */
+	clientIp?: string;
 	fetch?: typeof fetch;
 	previewId?: string;
 }
 
-export const createGoGatewayClient = ({
-	baseUrl,
-	fetch: fetchImpl = fetch,
-	previewId,
-}: GoGatewayClientOptions = {}) => {
+export interface GoGatewayClient {
+	createRecord: (name: string) => Promise<GoRecord>;
+	/** 就绪检查：Go 的 /ready 会同时检查它自己的数据库连接 */
+	ready: () => Promise<void>;
+	recordById: (id: number) => Promise<GoRecord>;
+	/** 同样配置、但每个请求都带上用户 IP 的客户端；每个 tRPC 请求创建上下文时调用 */
+	withClientIp: (clientIp: string | undefined) => GoGatewayClient;
+}
+
+export const createGoGatewayClient = (
+	options: GoGatewayClientOptions = {}
+): GoGatewayClient => {
+	const { baseUrl, clientIp, fetch: fetchImpl = fetch, previewId } = options;
 	const headers = {
 		Accept: "application/json",
 		"Content-Type": "application/json",
 		// Route solely by this deployment's ID, regardless of the caller's headers.
 		...(previewId ? { "X-Preview-Id": previewId } : {}),
+		...(clientIp ? { [GO_CLIENT_IP_HEADER]: clientIp } : {}),
 	};
 
 	const send = async (
@@ -66,6 +86,10 @@ export const createGoGatewayClient = ({
 		if (response.status === HTTP_NOT_FOUND) {
 			throw appError("NOT_FOUND", AppCode.RECORD_NOT_FOUND);
 		}
+		// Go 网关自己不返回 403，403 只会来自前面的 AWS WAF（命中攻击特征、限流或黑名单）
+		if (response.status === HTTP_FORBIDDEN) {
+			throw appError("FORBIDDEN", AppCode.REQUEST_BLOCKED);
+		}
 		if (response.status === HTTP_BAD_REQUEST) {
 			throw new TRPCError({
 				code: "BAD_REQUEST",
@@ -96,7 +120,6 @@ export const createGoGatewayClient = ({
 				body: JSON.stringify({ name }),
 				method: "POST",
 			}),
-		/** 就绪检查：Go 的 /ready 会同时检查它自己的数据库连接 */
 		ready: async () => {
 			const response = await send("/ready", {}, GO_READY_TIMEOUT_MS);
 			if (!response.ok) {
@@ -104,7 +127,6 @@ export const createGoGatewayClient = ({
 			}
 		},
 		recordById: (id: number) => request(`/records/${id}`),
+		withClientIp: (ip) => createGoGatewayClient({ ...options, clientIp: ip }),
 	};
 };
-
-export type GoGatewayClient = ReturnType<typeof createGoGatewayClient>;

@@ -1,0 +1,205 @@
+AWSTemplateFormatVersion: "2010-09-09"
+# AWS WAF 栈（架构图 04「巡检与安全」）：挂在 Go 网关的两个内网 ALB 上（生产和预览共用一个 Web ACL）。
+# 本地手动部署（见 samconfig.toml），不经过 CI。
+# 会上传到 AWS 的说明文字（Description、参数说明、输出说明）用英文：中文在 CloudFormation 里会变成 ???。
+Description: >-
+  zyk-aws-admin AWS WAF: web ACL on the internal Go gateway ALBs with AWS managed
+  OWASP rules, a per-client rate limit and a client IP blocklist.
+
+# 为什么挂在内网 ALB：AWS WAF 不支持 API Gateway HTTP API，公网入口由 Cloudflare WAF 负责。
+# 到这里的请求都是 Lambda 转发的，用户真实 IP 在 X-Client-IP 请求头里
+# （Worker 取自 CF-Connecting-IP → Lambda 的 apps/server/src/context.ts → Go 客户端），
+# 限流和黑名单都按这个头识别用户（ForwardedIPConfig），不按连接来源（那是 Lambda 的内网地址）。
+#
+# 上线步骤：先 RuleAction=Count 只记录不拦截，看日志确认没有误判，再改成 Block。
+# 费用：Web ACL $5/月 + 每条规则 $1/月（5 条）+ 每百万请求 $0.60，约 $10/月。
+
+Parameters:
+  ProdAlbArn:
+    Type: String
+    AllowedPattern: '^arn:aws:elasticloadbalancing:[a-z0-9-]+:[0-9]{12}:loadbalancer/app/zyk-go-gateway-prod/[0-9a-f]+$'
+    Description: ARN of the production Go gateway internal ALB
+
+  DevAlbArn:
+    Type: String
+    AllowedPattern: '^arn:aws:elasticloadbalancing:[a-z0-9-]+:[0-9]{12}:loadbalancer/app/zyk-go-gateway-dev/[0-9a-f]+$'
+    Description: ARN of the preview Go gateway internal ALB
+
+  RuleAction:
+    Type: String
+    Default: Count
+    AllowedValues: [Count, Block]
+    Description: Count only records matches; Block rejects them with HTTP 403. The blocklist always blocks.
+
+  RateLimitPer5Minutes:
+    Type: Number
+    Default: 300
+    MinValue: 10
+    Description: Requests allowed per client IP in a 5-minute window before the rate rule matches
+
+Conditions:
+  Blocking: !Equals [!Ref RuleAction, Block]
+
+Resources:
+  # ---------------------------------------------------------------- 黑名单（先建空的，以后由 EventBridge 业务黑名单写入）
+  # Cloudflare 可能给出 IPv6 的用户地址，所以 IPv4、IPv6 各一个集合
+  BlocklistIpv4:
+    Type: AWS::WAFv2::IPSet
+    Properties:
+      Name: zyk-aws-admin-blocklist-v4
+      Description: Client IPs blocked by the business blocklist - IPv4
+      Scope: REGIONAL
+      IPAddressVersion: IPV4
+      Addresses: []
+
+  BlocklistIpv6:
+    Type: AWS::WAFv2::IPSet
+    Properties:
+      Name: zyk-aws-admin-blocklist-v6
+      Description: Client IPs blocked by the business blocklist - IPv6
+      Scope: REGIONAL
+      IPAddressVersion: IPV6
+      Addresses: []
+
+  # ---------------------------------------------------------------- Web ACL
+  GoGatewayWebAcl:
+    Type: AWS::WAFv2::WebACL
+    Properties:
+      Name: zyk-aws-admin-go-gateway
+      Description: Protects the internal Go gateway ALBs
+      Scope: REGIONAL
+      DefaultAction:
+        Allow: {}
+      VisibilityConfig:
+        CloudWatchMetricsEnabled: true
+        MetricName: zyk-aws-admin-go-gateway
+        SampledRequestsEnabled: true
+      Rules:
+        # 0. 黑名单：名单里的 IP 是业务上明确要拦的，不受 RuleAction 影响
+        - Name: client-ip-blocklist
+          Priority: 0
+          Action:
+            Block: {}
+          Statement:
+            OrStatement:
+              Statements:
+                - IPSetReferenceStatement:
+                    Arn: !GetAtt BlocklistIpv4.Arn
+                    IPSetForwardedIPConfig:
+                      HeaderName: X-Client-IP
+                      FallbackBehavior: NO_MATCH
+                      Position: FIRST
+                - IPSetReferenceStatement:
+                    Arn: !GetAtt BlocklistIpv6.Arn
+                    IPSetForwardedIPConfig:
+                      HeaderName: X-Client-IP
+                      FallbackBehavior: NO_MATCH
+                      Position: FIRST
+          VisibilityConfig:
+            CloudWatchMetricsEnabled: true
+            MetricName: client-ip-blocklist
+            SampledRequestsEnabled: true
+
+        # 1. 按用户 IP 限流：5 分钟内超过阈值，之后的请求命中，直到速率降下来
+        - Name: client-ip-rate-limit
+          Priority: 1
+          Action: !If [Blocking, {Block: {}}, {Count: {}}]
+          Statement:
+            RateBasedStatement:
+              Limit: !Ref RateLimitPer5Minutes
+              EvaluationWindowSec: 300
+              AggregateKeyType: FORWARDED_IP
+              ForwardedIPConfig:
+                HeaderName: X-Client-IP
+                FallbackBehavior: MATCH
+          VisibilityConfig:
+            CloudWatchMetricsEnabled: true
+            MetricName: client-ip-rate-limit
+            SampledRequestsEnabled: true
+
+        # 2. OWASP Top 10 常见攻击：XSS、路径穿越、本地文件包含、超大请求体、异常 User-Agent 等
+        - Name: aws-core-rule-set
+          Priority: 2
+          OverrideAction: !If [Blocking, {None: {}}, {Count: {}}]
+          Statement:
+            ManagedRuleGroupStatement:
+              VendorName: AWS
+              Name: AWSManagedRulesCommonRuleSet
+          VisibilityConfig:
+            CloudWatchMetricsEnabled: true
+            MetricName: aws-core-rule-set
+            SampledRequestsEnabled: true
+
+        # 3. 已知恶意输入：Log4Shell、Java 反序列化、利用 localhost 的请求等
+        - Name: aws-known-bad-inputs
+          Priority: 3
+          OverrideAction: !If [Blocking, {None: {}}, {Count: {}}]
+          Statement:
+            ManagedRuleGroupStatement:
+              VendorName: AWS
+              Name: AWSManagedRulesKnownBadInputsRuleSet
+          VisibilityConfig:
+            CloudWatchMetricsEnabled: true
+            MetricName: aws-known-bad-inputs
+            SampledRequestsEnabled: true
+
+        # 4. SQL 注入（Go 网关直接读写数据库，这一组最相关）
+        - Name: aws-sql-injection
+          Priority: 4
+          OverrideAction: !If [Blocking, {None: {}}, {Count: {}}]
+          Statement:
+            ManagedRuleGroupStatement:
+              VendorName: AWS
+              Name: AWSManagedRulesSQLiRuleSet
+          VisibilityConfig:
+            CloudWatchMetricsEnabled: true
+            MetricName: aws-sql-injection
+            SampledRequestsEnabled: true
+
+  ProdAlbAssociation:
+    Type: AWS::WAFv2::WebACLAssociation
+    Properties:
+      ResourceArn: !Ref ProdAlbArn
+      WebACLArn: !GetAtt GoGatewayWebAcl.Arn
+
+  DevAlbAssociation:
+    Type: AWS::WAFv2::WebACLAssociation
+    Properties:
+      ResourceArn: !Ref DevAlbArn
+      WebACLArn: !GetAtt GoGatewayWebAcl.Arn
+
+  # ---------------------------------------------------------------- 日志（第 5 项看板用）
+  # 日志组名必须以 aws-waf-logs- 开头。Lambda 发给 Go 的请求只带 Accept、Content-Type、
+  # X-Preview-Id、X-Client-IP，没有 Cookie 和密钥，不需要脱敏字段。
+  WafLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    Properties:
+      LogGroupName: aws-waf-logs-zyk-aws-admin-go-gateway
+      RetentionInDays: 14
+
+  WafLogging:
+    Type: AWS::WAFv2::LoggingConfiguration
+    Properties:
+      ResourceArn: !GetAtt GoGatewayWebAcl.Arn
+      # 要求不带 :* 后缀的日志组 ARN
+      LogDestinationConfigs:
+        - !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${WafLogGroup}"
+
+Outputs:
+  WebAclArn:
+    Description: Web ACL protecting the Go gateway ALBs
+    Value: !GetAtt GoGatewayWebAcl.Arn
+  BlocklistIpv4Arn:
+    Description: IPv4 client blocklist; the business blocklist writes here
+    Value: !GetAtt BlocklistIpv4.Arn
+    Export:
+      Name: !Sub "${AWS::StackName}-BlocklistIpv4Arn"
+  BlocklistIpv6Arn:
+    Description: IPv6 client blocklist; the business blocklist writes here
+    Value: !GetAtt BlocklistIpv6.Arn
+    Export:
+      Name: !Sub "${AWS::StackName}-BlocklistIpv6Arn"
+  WafLogGroupName:
+    Description: CloudWatch Logs group with WAF request logs
+    Value: !Ref WafLogGroup

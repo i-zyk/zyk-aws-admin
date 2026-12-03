@@ -44,6 +44,7 @@ const APP_ERROR_MESSAGES: Record<AppCode, MessageBuilder> = {
 	GITHUB_USER_NOT_FOUND: (_resetAt, scene) =>
 		scene === "sync" ? "该账号在 GitHub 上已不存在" : "GitHub 上没有找到该用户",
 	RECORD_NOT_FOUND: () => "记录不存在",
+	REQUEST_BLOCKED: () => "请求被安全策略拦截，请修改内容后重试",
 };
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>

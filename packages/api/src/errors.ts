@@ -10,6 +10,8 @@ export const AppCode = {
 	GITHUB_USER_ALREADY_SAVED: "GITHUB_USER_ALREADY_SAVED",
 	GITHUB_USER_NOT_FOUND: "GITHUB_USER_NOT_FOUND",
 	RECORD_NOT_FOUND: "RECORD_NOT_FOUND",
+	/** 请求被 WAF 拦截（Go 网关前面的 AWS WAF 返回 403） */
+	REQUEST_BLOCKED: "REQUEST_BLOCKED",
 } as const;
 
 export type AppCode = (typeof AppCode)[keyof typeof AppCode];
