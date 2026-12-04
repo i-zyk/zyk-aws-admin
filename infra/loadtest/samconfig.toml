@@ -1,0 +1,22 @@
+# 压测机部署配置（临时栈，压测完删掉：sam delete）：
+#   cd infra/loadtest
+#   sam validate --lint && sam deploy
+# 步骤和结论见 infra/loadtest/README.md。
+version = 0.1
+
+[default.validate.parameters]
+lint = true
+
+[default.deploy.parameters]
+stack_name = "zyk-aws-admin-loadtest"
+region = "us-east-2"
+profile = "zyk-iam"
+capabilities = "CAPABILITY_IAM"
+confirm_changeset = true
+fail_on_empty_changeset = false
+tags = "Project=\"zyk-aws-admin\" Stack=\"loadtest\""
+
+[default.delete.parameters]
+stack_name = "zyk-aws-admin-loadtest"
+region = "us-east-2"
+profile = "zyk-iam"
