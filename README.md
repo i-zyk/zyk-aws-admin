@@ -125,7 +125,7 @@ PR 涉及应用代码、共享依赖或工作流时，会构建完整预览并�
 
     第一次部署后点一下 AWS 发来的订阅确认邮件，之后才能收到告警。刚建好时可能因为还没有巡检数据先告警一次、随后恢复，正好验证邮件通知。
   - 巡检失败时：到 CloudWatch 控制台 → Synthetics → `zyk-admin-site` 看每次运行的报告，里面能看到是哪一步失败、返回的状态码和响应头。`readiness` 失败对外只返回 503，具体原因在 API Lambda 的日志里搜「就绪检查失败」。
-  - 巡检请求的 User-Agent 是 `zyk-aws-admin-canary/1.0`，方便在日志里认出巡检流量。User-Agent 谁都能伪造，不能单独作为放行依据：以后加 WAF 时再给巡检加一个只有它知道的密钥请求头，按这个头放行，避免巡检被自己的规则拦截。
+  - 巡检请求的 User-Agent 是 `zyk-aws-admin-canary/1.0`，方便在日志里认出巡检流量。User-Agent 谁都能伪造，所以 Cloudflare WAF 按密钥请求头 `x-canary-token` 放行巡检：密钥是这个栈生成的 Secrets Manager 密钥 `zyk-aws-admin/canary-token`，巡检运行时读取；报告不记录请求头，日志里这个头打码。Worker 不转发这个头，AWS 后端看不到。
   - 输出 `AlertTopicArn` 已导出，其他栈的告警也可以发到这个主题。
 - **AWS WAF**（`infra/waf/template.yaml`，栈名 `zyk-aws-admin-waf`，本地手动部署）：一个 Web ACL 同时挂在 Go 网关的生产和预览两个内网 ALB 上。AWS WAF 不支持 HTTP API，公网入口的防护交给 Cloudflare WAF。规则依次是：
   1. 业务黑名单 IP 集合（IPv4、IPv6 各一个），始终拦截；
@@ -144,6 +144,18 @@ PR 涉及应用代码、共享依赖或工作流时，会构建完整预览并�
     ```
 
   - 请求日志在 CloudWatch Logs 的 `aws-waf-logs-zyk-aws-admin-go-gateway`（保留 14 天），每条规则在 CloudWatch 指标 `AWS/WAFV2` 下有命中数。
+- **Cloudflare WAF**（`infra/cloudflare/apply-waf.py`，本地手动运行）：公网入口的防护，免费版。脚本只替换描述以 `zyk-aws-admin:` 开头的规则，其他规则（比如登录、注册接口的请求方法限制）原样保留，可以反复运行。
+  - 自定义规则：带正确 `x-canary-token` 的巡检请求跳过后面所有规则、托管规则和限流；常见扫描路径（`/.env`、`/.git`、`/wp-admin` 等）直接拦截；生产和预览域名只允许 GET、HEAD、POST、OPTIONS。
+  - 托管规则：显式启用 Cloudflare Managed Free Ruleset（Log4Shell 等已知漏洞特征）。
+  - 限流：登录、注册接口同一 IP 10 秒超过 10 次，拦截 10 秒（返回 429，`error code: 1015`）。后端还有 60 秒 5 次的登录限流。
+  - 运行：需要一个只限 `izyk.online`、权限为 Zone WAF Write + Zone Read 的 Cloudflare API Token，放在环境变量 `CLOUDFLARE_API_TOKEN` 或 macOS 钥匙串（`security add-generic-password -a "$USER" -s cloudflare-waf-token -w`），以及能读取巡检密钥的 AWS 凭据。
+
+    ```bash
+    python3 infra/cloudflare/apply-waf.py --dry-run   # 先看要下发的规则（密钥打码）
+    python3 infra/cloudflare/apply-waf.py
+    ```
+
+  - 更换巡检密钥：`aws secretsmanager put-secret-value --secret-id zyk-aws-admin/canary-token --secret-string <新值>`，再运行一次脚本。新值只能是字母和数字。
 - 模板里会上传到 AWS 的文字（栈说明、参数说明、输出说明、资源 `Metadata`）用英文，中文在 CloudFormation 里会变成 `???`；中文说明写在 `#` 注释里。
 - **Worker 转发**：`apps/web/worker.ts` 是 Worker 的自定义入口，`/api/auth/*` 和 `/trpc/*` 由 `src/lib/backend-proxy.ts` 签名（SigV4）后转发给 `BACKEND_URL`，其他路径交给 OpenNext 生成的 Next.js。服务端渲染检查登录（`src/lib/require-session.ts`）也直接签名调用后端，不请求自己的域名；本地 `next dev` 不经过这些，仍直连 `NEXT_PUBLIC_SERVER_URL`。
   - 只转发 `accept`、`content-type`、`cookie`、`origin`、`user-agent` 五个请求头，`x-client-ip` 总是用 Cloudflare 的 `CF-Connecting-IP` 覆盖（后端登录限流按它计数）。
