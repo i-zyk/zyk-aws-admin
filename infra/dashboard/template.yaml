@@ -1,0 +1,488 @@
+AWSTemplateFormatVersion: "2010-09-09"
+# 运维安全看板（架构图 04「巡检与安全」）：一个 CloudWatch 仪表盘，从上到下看
+#   ① 总览（告警状态、巡检）② 入口和后端（HTTP API、API Lambda）③ Go 网关（ALB、ECS）
+#   ④ 数据库（RDS）⑤ 安全（AWS WAF、业务黑名单）⑥ Cloudflare（数据不在 AWS，只放链接）
+# 本地手动部署（见 samconfig.toml），不经过 CI。只读别的栈的指标和日志，不改任何资源，随时可以删掉重建。
+# 会上传到 AWS 的说明文字（Description、参数说明、输出说明）用英文：中文在 CloudFormation 里会变成 ???。
+# 看板里的中文（标题、说明）是仪表盘内容，不受影响。
+# 费用：账户前 3 个仪表盘免费（每个最多 50 个指标）；日志查询面板每次打开按扫描量计费，这里的日志量几乎为零。
+Description: >-
+  zyk-aws-admin operations and security dashboard: alarms, canary, HTTP API, API Lambda,
+  Go gateway, RDS, AWS WAF and the business blocklist on one CloudWatch dashboard.
+
+# 用 ToJsonString 把下面 YAML 写的看板内容转成 JSON，比手写一大段 JSON 字符串好读
+Transform: AWS::LanguageExtensions
+
+# 资源名都是现在线上的值。应用栈里的名字是 CloudFormation 生成的（函数名、ALB、数据库），
+# 那些栈重建后要在 samconfig.toml 或部署时改参数。
+Parameters:
+  HttpApiId:
+    Type: String
+    Default: dopa3ezv96
+    Description: HTTP API id (zyk-aws-admin-api stack output ApiEndpoint)
+  ApiFunctionName:
+    Type: String
+    Default: zyk-aws-admin-api-ApiFunction-jISOiHHWBk8i
+    Description: API Lambda function name (zyk-aws-admin-api stack output FunctionName)
+  GoAlbName:
+    Type: String
+    Default: app/zyk-go-gateway-prod/1241dd24182f07eb
+    Description: LoadBalancer dimension of the production Go gateway ALB
+  GoTargetGroupName:
+    Type: String
+    Default: targetgroup/zyk-go-GoInt-WXB9TB59R5YY/fb07f83977e08dd5
+    Description: TargetGroup dimension of the production Go gateway target group
+  GoClusterName:
+    Type: String
+    Default: zyk-go-gateway-prod
+    Description: ECS cluster of the production Go gateway
+  GoServiceName:
+    Type: String
+    Default: go-gateway-prod
+    Description: ECS service of the production Go gateway
+  DbInstanceId:
+    Type: String
+    Default: zyk-aws-admin-base-database-iym916wwopny
+    Description: RDS instance identifier (zyk-aws-admin-base stack)
+  WebAclName:
+    Type: String
+    Default: zyk-aws-admin-go-gateway
+    Description: AWS WAF web ACL name (zyk-aws-admin-waf stack)
+  WafLogGroupName:
+    Type: String
+    Default: aws-waf-logs-zyk-aws-admin-go-gateway
+    Description: AWS WAF log group
+  CanaryName:
+    Type: String
+    Default: zyk-admin-site
+    Description: Synthetics canary name (zyk-aws-admin-monitoring stack)
+  SecurityEventBusName:
+    Type: String
+    Default: zyk-aws-admin-security
+    Description: Security event bus (zyk-aws-admin-security stack)
+  BlocklistFunctionName:
+    Type: String
+    Default: zyk-aws-admin-blocklist
+    Description: Blocklist Lambda (zyk-aws-admin-security stack)
+  ApiLogGroupName:
+    Type: String
+    Default: /aws/lambda/zyk-aws-admin-api
+    Description: API Lambda log group
+
+Resources:
+  OpsDashboard:
+    Type: AWS::CloudWatch::Dashboard
+    Properties:
+      DashboardName: zyk-aws-admin-ops
+      DashboardBody:
+        Fn::ToJsonString:
+          start: -PT24H
+          periodOverride: inherit
+          widgets:
+            # ============================================================ ① 总览
+            - type: text
+              x: 0
+              y: 0
+              width: 24
+              height: 2
+              properties:
+                markdown: |
+                  # zyk-aws-admin 运维安全看板
+                  从上到下：① 总览 ② 入口和后端 ③ Go 网关 ④ 数据库 ⑤ 安全 ⑥ Cloudflare。右上角可以切换时间范围；图里的数字默认每 5 分钟一个点。
+            - type: alarm
+              x: 0
+              y: 2
+              width: 12
+              height: 4
+              properties:
+                title: 告警状态（红色 = 正在告警，会发邮件）
+                sortBy: stateUpdatedTimestamp
+                states: [ALARM, INSUFFICIENT_DATA, OK]
+                alarms:
+                  - !Sub "arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:zyk-aws-admin-monitoring-site-canary-failing"
+                  - !Sub "arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:zyk-aws-admin-api-http-api-5xx"
+                  - !Sub "arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:zyk-aws-admin-api-live-lambda-errors"
+                  - !Sub "arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:zyk-aws-admin-security-blocklist-function-errors"
+                  - !Sub "arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:zyk-aws-admin-security-event-delivery-failed"
+            - type: metric
+              x: 12
+              y: 2
+              width: 6
+              height: 4
+              properties:
+                title: 巡检成功率（%）
+                view: timeSeries
+                region: !Ref AWS::Region
+                stat: Average
+                period: 300
+                yAxis:
+                  left: { min: 0, max: 100 }
+                metrics:
+                  - [CloudWatchSynthetics, SuccessPercent, CanaryName, !Ref CanaryName, { label: 成功率 }]
+            - type: metric
+              x: 18
+              y: 2
+              width: 6
+              height: 4
+              properties:
+                title: 巡检每一步耗时（毫秒）
+                view: timeSeries
+                region: !Ref AWS::Region
+                stat: Average
+                period: 300
+                metrics:
+                  - [CloudWatchSynthetics, Duration, CanaryName, !Ref CanaryName, StepName, login page, { label: 登录页 }]
+                  - [CloudWatchSynthetics, Duration, CanaryName, !Ref CanaryName, StepName, api health, { label: 接口健康检查 }]
+                  - [CloudWatchSynthetics, Duration, CanaryName, !Ref CanaryName, StepName, readiness - database and Go gateway, { label: 就绪检查（数据库 + Go） }]
+
+            # ============================================================ ② 入口和后端
+            - type: text
+              x: 0
+              y: 6
+              width: 24
+              height: 1
+              properties:
+                markdown: "## ② 入口和后端：Cloudflare Worker → HTTP API → API Lambda"
+            - type: metric
+              x: 0
+              y: 7
+              width: 8
+              height: 6
+              properties:
+                title: HTTP API 请求数和错误数
+                view: timeSeries
+                region: !Ref AWS::Region
+                stat: Sum
+                period: 300
+                metrics:
+                  - [AWS/ApiGateway, Count, ApiId, !Ref HttpApiId, Stage, $default, { label: 请求数 }]
+                  - [AWS/ApiGateway, 4xx, ApiId, !Ref HttpApiId, Stage, $default, { label: 4xx, color: "#ff7f0e" }]
+                  - [AWS/ApiGateway, 5xx, ApiId, !Ref HttpApiId, Stage, $default, { label: 5xx, color: "#d62728" }]
+            - type: metric
+              x: 8
+              y: 7
+              width: 8
+              height: 6
+              properties:
+                title: HTTP API 延迟（毫秒）
+                view: timeSeries
+                region: !Ref AWS::Region
+                period: 300
+                metrics:
+                  - [AWS/ApiGateway, Latency, ApiId, !Ref HttpApiId, Stage, $default, { stat: p50, label: p50 }]
+                  - [AWS/ApiGateway, Latency, ApiId, !Ref HttpApiId, Stage, $default, { stat: p95, label: p95 }]
+                  - [AWS/ApiGateway, Latency, ApiId, !Ref HttpApiId, Stage, $default, { stat: p99, label: p99 }]
+            - type: metric
+              x: 16
+              y: 7
+              width: 8
+              height: 6
+              properties:
+                title: API Lambda 并发数（到红线就开始限流）
+                view: timeSeries
+                region: !Ref AWS::Region
+                stat: Maximum
+                period: 60
+                metrics:
+                  - [AWS/Lambda, ConcurrentExecutions, FunctionName, !Ref ApiFunctionName, { label: 最大并发 }]
+                annotations:
+                  horizontal:
+                    # 和 infra/api/template.yaml 的 ReservedConcurrentExecutions 一致（看板要数字，不能用参数）
+                    - label: 预留并发上限
+                      value: 10
+                      color: "#d62728"
+            - type: metric
+              x: 0
+              y: 13
+              width: 8
+              height: 6
+              properties:
+                title: API Lambda 调用、错误、限流
+                view: timeSeries
+                region: !Ref AWS::Region
+                stat: Sum
+                period: 300
+                metrics:
+                  - [AWS/Lambda, Invocations, FunctionName, !Ref ApiFunctionName, { label: 调用 }]
+                  - [AWS/Lambda, Errors, FunctionName, !Ref ApiFunctionName, { label: 错误, color: "#d62728" }]
+                  - [AWS/Lambda, Throttles, FunctionName, !Ref ApiFunctionName, { label: 限流, color: "#9467bd" }]
+            - type: metric
+              x: 8
+              y: 13
+              width: 8
+              height: 6
+              properties:
+                title: API Lambda 执行耗时（毫秒）
+                view: timeSeries
+                region: !Ref AWS::Region
+                period: 300
+                metrics:
+                  - [AWS/Lambda, Duration, FunctionName, !Ref ApiFunctionName, { stat: p50, label: p50 }]
+                  - [AWS/Lambda, Duration, FunctionName, !Ref ApiFunctionName, { stat: p95, label: p95 }]
+                  - [AWS/Lambda, Duration, FunctionName, !Ref ApiFunctionName, { stat: Maximum, label: 最大 }]
+            - type: log
+              x: 16
+              y: 13
+              width: 8
+              height: 6
+              properties:
+                title: API Lambda 最近的错误日志
+                view: table
+                region: !Ref AWS::Region
+                query: !Sub |
+                  SOURCE '${ApiLogGroupName}'
+                  | filter @message like /ERROR|WARN/
+                  | fields @timestamp, @message
+                  | sort @timestamp desc
+                  | limit 20
+
+            # ============================================================ ③ Go 网关
+            - type: text
+              x: 0
+              y: 19
+              width: 24
+              height: 1
+              properties:
+                markdown: "## ③ Go 网关：内网 ALB（挂着 AWS WAF）→ Fargate 任务"
+            - type: metric
+              x: 0
+              y: 20
+              width: 8
+              height: 6
+              properties:
+                title: Go 网关请求数和 5xx
+                view: timeSeries
+                region: !Ref AWS::Region
+                stat: Sum
+                period: 300
+                metrics:
+                  - [AWS/ApplicationELB, RequestCount, LoadBalancer, !Ref GoAlbName, { label: 请求数 }]
+                  - [AWS/ApplicationELB, HTTPCode_Target_5XX_Count, LoadBalancer, !Ref GoAlbName, { label: Go 服务 5xx, color: "#d62728" }]
+                  - [AWS/ApplicationELB, HTTPCode_ELB_5XX_Count, LoadBalancer, !Ref GoAlbName, { label: ALB 5xx, color: "#ff7f0e" }]
+            - type: metric
+              x: 8
+              y: 20
+              width: 8
+              height: 6
+              properties:
+                title: Go 网关响应时间（秒）和健康任务数
+                view: timeSeries
+                region: !Ref AWS::Region
+                period: 300
+                metrics:
+                  - [AWS/ApplicationELB, TargetResponseTime, LoadBalancer, !Ref GoAlbName, { stat: p95, label: 响应时间 p95 }]
+                  - [AWS/ApplicationELB, HealthyHostCount, TargetGroup, !Ref GoTargetGroupName, LoadBalancer, !Ref GoAlbName, { stat: Minimum, label: 健康任务数, yAxis: right }]
+            - type: metric
+              x: 16
+              y: 20
+              width: 8
+              height: 6
+              properties:
+                title: Go 服务 CPU 和内存（%）
+                view: timeSeries
+                region: !Ref AWS::Region
+                period: 300
+                yAxis:
+                  left: { min: 0, max: 100 }
+                metrics:
+                  - [AWS/ECS, CPUUtilization, ClusterName, !Ref GoClusterName, ServiceName, !Ref GoServiceName, { stat: Maximum, label: CPU }]
+                  - [AWS/ECS, MemoryUtilization, ClusterName, !Ref GoClusterName, ServiceName, !Ref GoServiceName, { stat: Maximum, label: 内存 }]
+
+            # ============================================================ ④ 数据库
+            - type: text
+              x: 0
+              y: 26
+              width: 24
+              height: 1
+              properties:
+                markdown: "## ④ 数据库：RDS PostgreSQL（db.t4g.micro）"
+            - type: metric
+              x: 0
+              y: 27
+              width: 6
+              height: 6
+              properties:
+                title: CPU（%）
+                view: timeSeries
+                region: !Ref AWS::Region
+                stat: Maximum
+                period: 300
+                yAxis:
+                  left: { min: 0, max: 100 }
+                metrics:
+                  - [AWS/RDS, CPUUtilization, DBInstanceIdentifier, !Ref DbInstanceId, { label: CPU }]
+            - type: metric
+              x: 6
+              y: 27
+              width: 6
+              height: 6
+              properties:
+                title: 连接数
+                view: timeSeries
+                region: !Ref AWS::Region
+                stat: Maximum
+                period: 300
+                metrics:
+                  - [AWS/RDS, DatabaseConnections, DBInstanceIdentifier, !Ref DbInstanceId, { label: 连接数 }]
+            - type: metric
+              x: 12
+              y: 27
+              width: 6
+              height: 6
+              properties:
+                title: 可用内存（字节）
+                view: timeSeries
+                region: !Ref AWS::Region
+                stat: Minimum
+                period: 300
+                metrics:
+                  - [AWS/RDS, FreeableMemory, DBInstanceIdentifier, !Ref DbInstanceId, { label: 可用内存 }]
+            - type: metric
+              x: 18
+              y: 27
+              width: 6
+              height: 6
+              properties:
+                title: 剩余磁盘（字节）
+                view: singleValue
+                region: !Ref AWS::Region
+                stat: Minimum
+                period: 3600
+                metrics:
+                  - [AWS/RDS, FreeStorageSpace, DBInstanceIdentifier, !Ref DbInstanceId, { label: 剩余磁盘 }]
+
+            # ============================================================ ⑤ 安全
+            - type: text
+              x: 0
+              y: 33
+              width: 24
+              height: 1
+              properties:
+                markdown: "## ⑤ 安全：AWS WAF（Go 网关 ALB 上）和业务黑名单（登录失败过多 → 拉黑 IP）"
+            - type: metric
+              x: 0
+              y: 34
+              width: 8
+              height: 6
+              properties:
+                title: AWS WAF 放行和拦截
+                view: timeSeries
+                region: !Ref AWS::Region
+                stat: Sum
+                period: 300
+                metrics:
+                  - [AWS/WAFV2, AllowedRequests, WebACL, !Ref WebAclName, Region, !Ref AWS::Region, Rule, ALL, { label: 放行 }]
+                  - [AWS/WAFV2, BlockedRequests, WebACL, !Ref WebAclName, Region, !Ref AWS::Region, Rule, ALL, { label: 拦截, color: "#d62728" }]
+            - type: metric
+              x: 8
+              y: 34
+              width: 8
+              height: 6
+              properties:
+                title: AWS WAF 各规则拦截数
+                view: timeSeries
+                stacked: true
+                region: !Ref AWS::Region
+                period: 300
+                metrics:
+                  - - expression: !Sub "SEARCH('{AWS/WAFV2,Region,Rule,WebACL} MetricName=\"BlockedRequests\" WebACL=\"${WebAclName}\" NOT Rule=\"ALL\"', 'Sum', 300)"
+                      id: blockedByRule
+            - type: log
+              x: 16
+              y: 34
+              width: 8
+              height: 6
+              properties:
+                title: AWS WAF 被拦最多的客户端 IP（真实用户 IP，取自 X-Client-IP）
+                view: table
+                region: !Ref AWS::Region
+                query: !Sub |
+                  SOURCE '${WafLogGroupName}'
+                  | filter action = "BLOCK"
+                  | parse @message /"name":"X-Client-IP","value":"(?<clientIp>[^"]+)"/
+                  | stats count(*) as blocked by clientIp, terminatingRuleId
+                  | sort blocked desc
+                  | limit 20
+            - type: log
+              x: 0
+              y: 40
+              width: 12
+              height: 6
+              properties:
+                title: 业务黑名单记录（拉黑 / 到期解封）
+                view: table
+                region: !Ref AWS::Region
+                query: !Sub |
+                  SOURCE '/aws/lambda/${BlocklistFunctionName}'
+                  | filter action in ["block", "unblock"]
+                  | fields @timestamp, action, ip, blockedUntil, added, removed
+                  | sort @timestamp desc
+                  | limit 50
+            - type: metric
+              x: 12
+              y: 40
+              width: 6
+              height: 6
+              properties:
+                title: 黑名单事件投递
+                view: timeSeries
+                region: !Ref AWS::Region
+                stat: Sum
+                period: 300
+                metrics:
+                  - - expression: !Sub "SEARCH('{AWS/Events,EventBusName,RuleName} EventBusName=\"${SecurityEventBusName}\" MetricName=\"Invocations\" NOT RuleName=\"Events-Archive-${SecurityEventBusName}\"', 'Sum', 300)"
+                      id: delivered
+                      label: 送达黑名单 Lambda
+                  - - expression: !Sub "SEARCH('{AWS/Events,EventBusName,RuleName} EventBusName=\"${SecurityEventBusName}\" MetricName=\"FailedInvocations\"', 'Sum', 300)"
+                      id: failed
+                      label: 投递失败
+                      color: "#d62728"
+            - type: metric
+              x: 18
+              y: 40
+              width: 6
+              height: 6
+              properties:
+                title: 黑名单 Lambda 调用和错误
+                view: timeSeries
+                region: !Ref AWS::Region
+                stat: Sum
+                period: 300
+                metrics:
+                  - [AWS/Lambda, Invocations, FunctionName, !Ref BlocklistFunctionName, { label: 调用 }]
+                  - [AWS/Lambda, Errors, FunctionName, !Ref BlocklistFunctionName, { label: 错误, color: "#d62728" }]
+            - type: log
+              x: 0
+              y: 46
+              width: 24
+              height: 5
+              properties:
+                title: 应用层安全日志（拉黑、计数出错、黑名单查询失败、事件发送失败）
+                view: table
+                region: !Ref AWS::Region
+                query: !Sub |
+                  SOURCE '${ApiLogGroupName}'
+                  | filter @message like /已拉黑|登录失败计数或拉黑出错|黑名单查询失败|安全事件发送失败/
+                  | fields @timestamp, @message
+                  | sort @timestamp desc
+                  | limit 20
+
+            # ============================================================ ⑥ Cloudflare
+            - type: text
+              x: 0
+              y: 51
+              width: 24
+              height: 3
+              properties:
+                markdown: |
+                  ## ⑥ Cloudflare（入口层，数据不在 AWS）
+                  Cloudflare WAF 拦下的请求（扫描路径、非法方法、托管规则、登录限流 1015）不会到 AWS，要去 Cloudflare 看：
+                  [Cloudflare 控制台](https://dash.cloudflare.com/) → izyk.online → 安全性 → 分析 / 事件。规则由 infra/cloudflare/apply-waf.py 管理。
+
+Outputs:
+  DashboardName:
+    Description: CloudWatch dashboard name
+    Value: !Ref OpsDashboard
+  DashboardUrl:
+    Description: Console URL of the dashboard
+    Value: !Sub "https://${AWS::Region}.console.aws.amazon.com/cloudwatch/home?region=${AWS::Region}#dashboards/dashboard/${OpsDashboard}"

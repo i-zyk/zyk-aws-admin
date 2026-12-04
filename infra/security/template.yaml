@@ -270,6 +270,57 @@ Resources:
                   ),
               )
 
+  # ---------------------------------------------------------------- 告警
+  # 下面两处坏了，应用层的拦截照常生效，但 WAF 那层会悄悄失效（IP 进不了集合，或到期移不出去），所以要告警。
+  # 平时没有事件、没有数据，没有数据不算异常；出一次错就发邮件，恢复时再发一封。
+
+  # 黑名单 Lambda 出错：加集合、建解封任务、发邮件或到期解封任何一步失败
+  BlocklistFunctionErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-blocklist-function-errors"
+      AlarmDescription: !Sub "Lambda ${BlocklistFunction} failed: an IP may be missing from the AWS WAF blocklist or not unblocked. Check log group ${BlocklistFunctionLogGroup}."
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref BlocklistFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - Fn::ImportValue: !Sub "${MonitoringStackName}-AlertTopicArn"
+      OKActions:
+        - Fn::ImportValue: !Sub "${MonitoringStackName}-AlertTopicArn"
+
+  # EventBridge 没能把事件交给黑名单 Lambda（重试 10 次、1 小时后仍失败才计入）
+  EventDeliveryFailedAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-event-delivery-failed"
+      AlarmDescription: "EventBridge could not deliver an IP Blocked event to the blocklist Lambda. The IP is blocked by the app but not by AWS WAF."
+      Namespace: AWS/Events
+      MetricName: FailedInvocations
+      Dimensions:
+        - Name: EventBusName
+          Value: !Ref SecurityEventBus
+        # 自定义总线上的规则，Ref 返回「总线名|规则名」
+        - Name: RuleName
+          Value: !Select [1, !Split ["|", !Ref IpBlockedRule]]
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - Fn::ImportValue: !Sub "${MonitoringStackName}-AlertTopicArn"
+      OKActions:
+        - Fn::ImportValue: !Sub "${MonitoringStackName}-AlertTopicArn"
+
 Outputs:
   SecurityEventBusName:
     Description: EventBridge bus the API Lambda sends security events to

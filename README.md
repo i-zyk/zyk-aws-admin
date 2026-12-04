@@ -172,6 +172,11 @@ PR 涉及应用代码、共享依赖或工作流时，会构建完整预览并�
     ```
 
     之后 WAF 黑名单 IP 集合里会出现 `203.0.113.250/32`，Scheduler 分组 `zyk-aws-admin-blocklist` 里有一个解封任务，告警邮箱收到一封邮件；3 分钟后 IP 被移出集合，任务自动删除。
+  - 两个告警，出错就发邮件到监控栈的告警主题：黑名单 Lambda 出错（`zyk-aws-admin-security-blocklist-function-errors`）、EventBridge 投递失败（`zyk-aws-admin-security-event-delivery-failed`）。这两处坏了，应用层拦截照常，但 WAF 那层会悄悄失效。
+- **运维安全看板**（`infra/dashboard/template.yaml`，栈名 `zyk-aws-admin-dashboard`，本地手动部署，`cd infra/dashboard && sam deploy`）：CloudWatch 仪表盘 `zyk-aws-admin-ops`，从上到下是告警状态和巡检、HTTP API 和 API Lambda（并发数画了预留并发上限的红线）、Go 网关的 ALB 和 ECS、RDS、AWS WAF 和业务黑名单，最后是 Cloudflare 控制台的链接（Cloudflare 的数据不在 AWS）。
+  - 只读别的栈的指标和日志，不改任何资源；要在监控栈、安全栈之后部署（告警状态面板引用它们的告警）。
+  - 函数名、ALB、数据库这些由 CloudFormation 生成的名字写在模板参数的默认值里，对应的栈重建后要更新。
+  - WAF 日志里的 `httpRequest.clientIp` 是 API Lambda 在 VPC 里的内网地址，真实用户 IP 要从 `X-Client-IP` 请求头里取，看板的日志查询就是这么做的。
 - 模板里会上传到 AWS 的文字（栈说明、参数说明、输出说明、资源 `Metadata`）用英文，中文在 CloudFormation 里会变成 `???`；中文说明写在 `#` 注释里。
 - **Worker 转发**：`apps/web/worker.ts` 是 Worker 的自定义入口，`/api/auth/*` 和 `/trpc/*` 由 `src/lib/backend-proxy.ts` 签名（SigV4）后转发给 `BACKEND_URL`，其他路径交给 OpenNext 生成的 Next.js。服务端渲染检查登录（`src/lib/require-session.ts`）也直接签名调用后端，不请求自己的域名；本地 `next dev` 不经过这些，仍直连 `NEXT_PUBLIC_SERVER_URL`。
   - 只转发 `accept`、`content-type`、`cookie`、`origin`、`user-agent` 五个请求头，`x-client-ip` 总是用 Cloudflare 的 `CF-Connecting-IP` 覆盖（后端登录限流按它计数）。

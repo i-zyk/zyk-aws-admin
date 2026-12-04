@@ -1,0 +1,18 @@
+# 运维安全看板部署配置（本地手动部署）：
+#   cd infra/dashboard
+#   sam validate --lint && sam deploy
+# 只读别的栈的指标和日志。要在监控栈、安全栈之后部署（告警状态面板引用它们的告警）。
+version = 0.1
+
+[default.validate.parameters]
+lint = true
+
+[default.deploy.parameters]
+stack_name = "zyk-aws-admin-dashboard"
+region = "us-east-2"
+profile = "zyk-iam"
+# 模板用了 AWS::LanguageExtensions 转换（Fn::ToJsonString），要允许展开
+capabilities = "CAPABILITY_AUTO_EXPAND"
+confirm_changeset = true
+fail_on_empty_changeset = false
+tags = "Project=\"zyk-aws-admin\" Stack=\"dashboard\""
