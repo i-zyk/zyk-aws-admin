@@ -5,7 +5,7 @@ Transform: AWS::Serverless-2016-10-31
 # 会上传到 AWS 的说明文字（Description、参数说明、输出说明、Metadata）用英文：中文在 CloudFormation 里会变成 ???。
 Description: >-
   zyk-aws-admin app stack: API Lambda (in VPC, arm64) behind an IAM-authorized HTTP API.
-  Network, database and app secret come from the base stack.
+  Also runs GitHub profile sync through SQS and a worker Lambda. Network, database and app secret come from the base stack.
 
 # 请求链路：Cloudflare Worker（SigV4 签名）→ HTTP API（AWS_IAM 鉴权，没签名直接 403）→ Lambda
 #   → 数据库（VPC 内，TLS）/ GitHub API（经 NAT 出网）
@@ -91,6 +91,7 @@ Resources:
         why: Hono API (apps/server/src/lambda.ts), bundle built by pnpm -F server run build:lambda
         must:
           - Run in the app private subnets with the base LambdaSecurityGroup; the DB only allows that group
+          - Send GitHub sync jobs only to the source queue
           - Reserved concurrency x DATABASE_POOL_MAX must stay well below the DB connection limit (about 60 for the app on db.t4g.micro, see infra/loadtest/README.md)
           - Route production HTTP API events through the live alias for gradual deployments
     Properties:
@@ -120,6 +121,9 @@ Resources:
             - Effect: Allow
               Action: events:PutEvents
               Resource: !Sub "arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:event-bus/${SecurityEventBusName}"
+            - Effect: Allow
+              Action: sqs:SendMessage
+              Resource: !GetAtt GithubSyncQueue.Arn
       VpcConfig:
         SubnetIds: !Split
           - ","
@@ -142,6 +146,7 @@ Resources:
           DATABASE_IDLE_SESSION_TIMEOUT_SECONDS: "60"
           BETTER_AUTH_URL: !Ref SiteUrl
           CORS_ORIGIN: !Ref SiteUrl
+          GITHUB_SYNC_QUEUE_URL: !Ref GithubSyncQueue
           GO_GATEWAY_URL: !If
             - UseProductionGoGateway
             - !ImportValue zyk-go-gateway-prod-Url
@@ -166,6 +171,118 @@ Resources:
             ApiId: !Ref HttpApi
             Path: /{proxy+}
             Method: ANY
+
+  GithubSyncQueue:
+    Type: AWS::SQS::Queue
+    DeletionPolicy: RetainExceptOnCreate
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Buffers GitHub profile sync requests accepted by the API
+        must:
+          - Visibility timeout must be at least six times the worker timeout plus the batching window
+          - Queue name must match the CI permissions boundary and DLQ redrive allow policy
+    Properties:
+      QueueName: !Sub "${AWS::StackName}-github-sync"
+      SqsManagedSseEnabled: true
+      ReceiveMessageWaitTimeSeconds: 20
+      VisibilityTimeout: 120
+      MessageRetentionPeriod: 345600
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt GithubSyncDeadLetterQueue.Arn
+        maxReceiveCount: 5
+
+  GithubSyncDeadLetterQueue:
+    Type: AWS::SQS::Queue
+    DeletionPolicy: RetainExceptOnCreate
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Holds jobs that exhaust the source queue receive limit for investigation and manual redrive
+        must:
+          - Keep retention longer than the source queue and redrive to the source queue after remediation
+    Properties:
+      QueueName: !Sub "${AWS::StackName}-github-sync-dlq"
+      SqsManagedSseEnabled: true
+      MessageRetentionPeriod: 1209600
+      RedriveAllowPolicy:
+        redrivePermission: byQueue
+        sourceQueueArns:
+          - !Sub "arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:${AWS::StackName}-github-sync"
+
+  GithubSyncWorkerLogGroup:
+    Type: AWS::Logs::LogGroup
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Records message identifiers and failure codes for GitHub sync investigations
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${AWS::StackName}-github-sync-worker"
+      RetentionInDays: 14
+
+  GithubSyncWorker:
+    Type: AWS::Serverless::Function
+    DependsOn: Migrations
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Fetches fresh GitHub profiles and updates saved records using the existing Prisma data model
+        must:
+          - Use the private app subnets for PostgreSQL and NAT access to GitHub
+          - Keep concurrency within the database connection budget
+    Properties:
+      CodeUri: ../../apps/server/dist-sync-worker
+      Description: Process queued GitHub profile sync jobs
+      FunctionName: !Sub "${AWS::StackName}-github-sync-worker"
+      Handler: index.handler
+      Runtime: nodejs24.x
+      Architectures: [arm64]
+      PermissionsBoundary:
+        Fn::ImportValue: !Sub "${CiStackName}-AppBoundaryArn"
+      MemorySize: 512
+      Timeout: 20
+      ReservedConcurrentExecutions: 2
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - sqs:ReceiveMessage
+                - sqs:DeleteMessage
+                - sqs:GetQueueAttributes
+              Resource: !GetAtt GithubSyncQueue.Arn
+      VpcConfig:
+        SubnetIds: !Split
+          - ","
+          - Fn::ImportValue: !Sub "${BaseStackName}-AppSubnetIds"
+        SecurityGroupIds:
+          - Fn::ImportValue: !Sub "${BaseStackName}-LambdaSecurityGroupId"
+      LoggingConfig:
+        LogGroup: !Ref GithubSyncWorkerLogGroup
+        LogFormat: Text
+      Environment:
+        Variables:
+          NODE_ENV: production
+          NODE_OPTIONS: --enable-source-maps
+          NODE_EXTRA_CA_CERTS: /var/runtime/ca-cert.pem
+          APP_SECRET_REVISION: !Ref SecretRevision
+          DATABASE_URL: !Sub "{{resolve:secretsmanager:${BaseStackName}/app:SecretString:DATABASE_URL}}"
+          GITHUB_TOKEN: !Sub "{{resolve:secretsmanager:${BaseStackName}/app:SecretString:GITHUB_TOKEN}}"
+
+  GithubSyncEventSource:
+    Type: AWS::Lambda::EventSourceMapping
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Delivers source queue messages to the GitHub sync worker and retries reported failures
+        must:
+          - Keep the stack tag used by the CI service role to scope event source mapping access
+    Properties:
+      BatchSize: 1
+      EventSourceArn: !GetAtt GithubSyncQueue.Arn
+      FunctionName: !GetAtt GithubSyncWorker.Arn
+      FunctionResponseTypes: [ReportBatchItemFailures]
+      ScalingConfig:
+        MaximumConcurrency: 2
+      Tags:
+        - Key: GitSpaceSyncStack
+          Value: !Ref AWS::StackName
 
   # CodeDeploy 轮询这两个告警，覆盖 Lambda 执行失败和 HTTP API 返回的 5xx。
   ApiLambdaErrorsAlarm:
@@ -319,6 +436,18 @@ Resources:
         - { Key: Purpose, Value: cloudflare-worker-sigv4 }
 
 Outputs:
+  GithubSyncQueueUrl:
+    Description: Source queue for GitHub profile sync jobs
+    Value: !Ref GithubSyncQueue
+
+  GithubSyncDeadLetterQueueArn:
+    Description: Dead-letter queue for investigation and manual SQS redrive
+    Value: !GetAtt GithubSyncDeadLetterQueue.Arn
+
+  GithubSyncWorkerName:
+    Description: Lambda function that processes GitHub profile sync jobs
+    Value: !Ref GithubSyncWorker
+
   ApiEndpoint:
     Description: API endpoint (SigV4-signed requests only), configured in the Worker
     Value: !Sub "https://${HttpApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}"

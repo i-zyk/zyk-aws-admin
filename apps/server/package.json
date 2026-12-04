@@ -7,6 +7,7 @@
     "build": "tsdown",
     "build:lambda": "tsdown --config tsdown.lambda.config.ts",
     "build:migrate": "tsdown --config tsdown.migrate.config.ts",
+    "build:sync-worker": "tsdown --config tsdown.sync-worker.config.ts",
     "check-types": "tsc --noEmit",
     "compile": "bun build --compile --no-compile-autoload-dotenv --minify --sourcemap --bytecode ./src/index.ts --outfile server",
     "dev": "tsx watch src/index.ts",
@@ -15,6 +16,7 @@
   },
   "dependencies": {
     "@aws-sdk/client-eventbridge": "^3.1183.0",
+    "@aws-sdk/client-sqs": "^3.1184.0",
     "@hono/node-server": "^2.1.1",
     "@hono/trpc-server": "^0.4.2",
     "@trpc/server": "catalog:",
@@ -27,6 +29,7 @@
     "zod": "catalog:"
   },
   "devDependencies": {
+    "@types/aws-lambda": "^8.10.164",
     "@types/node": "catalog:",
     "@zyk-aws-admin/config": "workspace:*",
     "tsdown": "^0.23.0",

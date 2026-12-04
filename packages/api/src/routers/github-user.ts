@@ -20,6 +20,7 @@ import {
 	githubUserUpdateInputSchema,
 	searchKeywordSchema,
 } from "../github/schemas";
+import { getGithubSyncRecord, syncGithubUser } from "../github/sync";
 import { protectedProcedure, router } from "../index";
 
 const SEARCH_PAGE_SIZE = 10;
@@ -243,43 +244,28 @@ export const githubUserRouter = router({
 			};
 		}),
 
-	/**
-	 * 从 GitHub 同步一条记录：先查本地（不存在时不消耗 GitHub 额度），再按不会变的 githubId
-	 * 不走缓存拉取最新资料（对方改名也能同步到），只覆盖 GitHub 字段和 syncedAt，备注、标签、添加人不变。
-	 * GitHub 错误原样透传、不写库；同步过程中记录被删除（P2025）→ RECORD_NOT_FOUND。
-	 */
+	/** 支持后台同步的客户端可提交任务。未配置队列的环境继续即时同步。 */
 	sync: protectedProcedure
-		.input(z.object({ id: githubUserIdSchema }))
-		.mutation(async ({ ctx, input }): Promise<GithubUserRecordDto> => {
-			const record = await ctx.db.githubUser.findUnique({
-				select: { githubId: true },
-				where: { id: input.id },
-			});
-			if (!record) {
-				throw appError("NOT_FOUND", AppCode.RECORD_NOT_FOUND);
-			}
-			const profile = await ctx.github.getUserById(record.githubId);
-			if (profile.id !== record.githubId) {
-				// 理论上不会发生；防御性处理，不把别人的资料写进这条记录
-				throw appError("BAD_GATEWAY", AppCode.GITHUB_UNAVAILABLE, {
-					message: `GitHub 返回的 id ${profile.id} 与记录的 githubId ${record.githubId} 不一致`,
-				});
-			}
-			try {
-				const updated = await ctx.db.githubUser.update({
-					data: { ...toGithubUserData(profile), syncedAt: new Date() },
-					where: { id: input.id },
-				});
-				return toRecordDto(updated);
-			} catch (error) {
-				if (isRecordNotFoundError(error)) {
-					throw appError("NOT_FOUND", AppCode.RECORD_NOT_FOUND, {
-						cause: error,
-					});
+		.input(
+			z.object({ background: z.boolean().optional(), id: githubUserIdSchema })
+		)
+		.mutation(
+			async ({
+				ctx,
+				input,
+			}): Promise<GithubUserRecordDto & { syncQueued?: true }> => {
+				if (!(input.background && ctx.enqueueGithubSync)) {
+					return syncGithubUser(ctx, input.id);
 				}
-				throw error;
+				const record = await getGithubSyncRecord(ctx.db, input.id);
+				await ctx.enqueueGithubSync({
+					id: record.id,
+					requestedAt: new Date().toISOString(),
+					version: 1,
+				});
+				return { ...toRecordDto(record), syncQueued: true };
 			}
-		}),
+		),
 
 	/** 所有用过的标签，去重后按字母顺序排列（Prisma 没有数组展开去重的 API，用原生 SQL） */
 	tags: protectedProcedure.query(async ({ ctx }): Promise<string[]> => {

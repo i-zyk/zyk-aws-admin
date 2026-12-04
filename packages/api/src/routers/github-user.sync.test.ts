@@ -9,6 +9,7 @@ import type { Context } from "../context";
 import { AppCode, appError } from "../errors";
 import type { GithubClient } from "../github/client";
 import type { GithubProfile } from "../github/schemas";
+import { githubSyncJobSchema, syncGithubUser } from "../github/sync";
 import { githubUserRouter } from "./github-user";
 
 const db = createTestDatabase();
@@ -188,6 +189,60 @@ describe("githubUser.sync", () => {
 			code: "NOT_FOUND",
 		});
 		expect(getUserById).not.toHaveBeenCalled();
+	});
+
+	it("后台同步只提交任务，处理后才更新记录，重复任务跳过 GitHub 请求", async () => {
+		const before = await createStaleRecord();
+		const enqueueGithubSync = vi.fn().mockResolvedValue(undefined);
+		const backgroundCaller = githubUserRouter.createCaller({
+			db,
+			enqueueGithubSync,
+			github,
+			session,
+		});
+
+		const accepted = await backgroundCaller.sync({
+			background: true,
+			id: before.id,
+		});
+		expect(accepted).toMatchObject({ login: before.login, syncQueued: true });
+		expect(getUserById).not.toHaveBeenCalled();
+		expect(enqueueGithubSync).toHaveBeenCalledTimes(1);
+		const job = githubSyncJobSchema.parse(enqueueGithubSync.mock.calls[0]?.[0]);
+		expect(job.id).toBe(before.id);
+		const requestedAt = new Date(job.requestedAt);
+		const synced = await syncGithubUser({ db, github }, job.id, requestedAt);
+		expect(synced).toMatchObject({
+			login: profile.login,
+			remark: before.remark,
+			tags: before.tags,
+		});
+		await expect(
+			syncGithubUser({ db, github }, job.id, requestedAt)
+		).resolves.toEqual(synced);
+		expect(getUserById).toHaveBeenCalledTimes(1);
+	});
+
+	it("没有配置队列时，支持后台同步的客户端仍能即时同步", async () => {
+		const { id } = await createStaleRecord();
+		const result = await caller.sync({ background: true, id });
+		expect(result.login).toBe(profile.login);
+		expect(result.syncQueued).toBeUndefined();
+	});
+
+	it("并发同步已经写入时，较晚返回的 GitHub 响应不会覆盖它", async () => {
+		const { id } = await createStaleRecord();
+		getUserById.mockImplementationOnce(async () => {
+			await db.githubUser.update({
+				data: { login: "already-refreshed", syncedAt: new Date() },
+				where: { id },
+			});
+			return profile;
+		});
+
+		await expect(caller.sync({ id })).resolves.toMatchObject({
+			login: "already-refreshed",
+		});
 	});
 
 	it.each([

@@ -57,9 +57,9 @@ export interface AppErrorData {
 	resetAt: number | null;
 }
 
-/** 从 TRPCError 中取出业务错误码；没有时都为 null */
-export const getAppErrorData = (error: TRPCError): AppErrorData => {
-	const { cause } = error;
+/** 从错误的 cause 中读取业务错误码，供 tRPC 响应和后台任务复用。 */
+export const getAppErrorData = (error: unknown): AppErrorData => {
+	const cause = error instanceof Error ? error.cause : undefined;
 	if (cause instanceof AppErrorCause) {
 		return { appCode: cause.appCode, resetAt: cause.resetAt };
 	}
