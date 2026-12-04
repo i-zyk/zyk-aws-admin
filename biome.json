@@ -17,6 +17,7 @@
       "!**/dist",
       "!**/dist-lambda",
       "!**/dist-migrate",
+      "!**/dist-sync-worker",
       "!**/.turbo",
       "!**/.nx",
       "!**/dev-dist",

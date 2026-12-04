@@ -478,15 +478,18 @@ importers:
       '@aws-sdk/client-eventbridge':
         specifier: ^3.1183.0
         version: 3.1183.0
+      '@aws-sdk/client-sqs':
+        specifier: ^3.1184.0
+        version: 3.1184.0
       '@hono/node-server':
         specifier: ^2.1.1
         version: 2.1.6(hono@4.13.17)
       '@hono/trpc-server':
         specifier: ^0.4.2
-        version: 0.4.2(@trpc/server@11.25.2(next@16.4.5(@babel/core@7.29.13(supports-color@8.1.1))(@types/node@26.6.6)(babel-plugin-react-compiler@1.0.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(varlock@1.23.0))(typescript@6.0.3))(hono@4.13.17)
+        version: 0.4.2(@trpc/server@11.25.2(@types/aws-lambda@8.10.164)(next@16.4.5(@babel/core@7.29.13(supports-color@8.1.1))(@types/node@26.6.6)(babel-plugin-react-compiler@1.0.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(varlock@1.23.0))(typescript@6.0.3))(hono@4.13.17)
       '@trpc/server':
         specifier: 'catalog:'
-        version: 11.25.2(next@16.4.5(@babel/core@7.29.13(supports-color@8.1.1))(@types/node@26.6.6)(babel-plugin-react-compiler@1.0.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(varlock@1.23.0))(typescript@6.0.3)
+        version: 11.25.2(@types/aws-lambda@8.10.164)(next@16.4.5(@babel/core@7.29.13(supports-color@8.1.1))(@types/node@26.6.6)(babel-plugin-react-compiler@1.0.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(varlock@1.23.0))(typescript@6.0.3)
       '@zyk-aws-admin/api':
         specifier: workspace:*
         version: link:../../packages/api
@@ -509,6 +512,9 @@ importers:
         specifier: 'catalog:'
         version: 4.6.7
     devDependencies:
+      '@types/aws-lambda':
+        specifier: ^8.10.164
+        version: 8.10.164
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.6
@@ -893,6 +899,10 @@ packages:
     resolution: {integrity: sha512-7ny2Slr93Y+QniuluvcfWwyDi32zWQfznynL56Tk0vVh7bWrvS/odm8WP2nInKicRVNipcJHY2YInur6Q/9V0A==}
     engines: {node: '>=20.0.0'}
 
+  '@aws-sdk/client-sqs@3.1184.0':
+    resolution: {integrity: sha512-NxFurslLYaYpze9kRsnn0vjScuUIa+bvbvxBTOTUCcuzyJEyzyhtJedFlj/CBk0YJy239AFcfCzvMVqeh/qS2Q==}
+    engines: {node: '>=20.0.0'}
+
   '@aws-sdk/client-sqs@3.984.0':
     resolution: {integrity: sha512-TDvHpOUWlpanc3xQ5Xw0y8L2hoojBFCCSmXQ/6rKqGOf1ScX3dMA+K9aF0Zp0iwjhSh4VvsHD42esl8XwQZDjA==}
     engines: {node: '>=20.0.0'}
@@ -1015,6 +1025,10 @@ packages:
 
   '@aws-sdk/middleware-sdk-sqs@3.972.50':
     resolution: {integrity: sha512-iSxF2dJT3+At+RT9eeyq0qFKVLEPto27TAQxn2zH2bw5syXj4+/H4VReFqcQAe3n0IdGlt+0T6flnPMb71FOHA==}
+    engines: {node: '>=20.0.0'}
+
+  '@aws-sdk/middleware-sdk-sqs@3.972.51':
+    resolution: {integrity: sha512-9mAPZHojvL3WtvM9XRreCbtusmCtYyclQmJ3drmDckFOWsadoE9tKetcwQQ6K1FFdDc7XBfcRioNwNVLzDasDw==}
     engines: {node: '>=20.0.0'}
 
   '@aws-sdk/middleware-ssec@3.972.55':
@@ -3915,6 +3929,9 @@ packages:
 
   '@tybys/wasm-util@0.10.4':
     resolution: {integrity: sha512-W3c4gRigFS0T/Ma4qIYF3GDAc5AQdHb1yL5znJT1Zv1YaD9Kitx656wBjvr19qbiosmZT8lWDM5BEMynUqX65A==}
+
+  '@types/aws-lambda@8.10.164':
+    resolution: {integrity: sha512-XOnrazWcOd6yWPnR7DxqCBPPYciDjHq+NN8LPwwqBCJNXLyPJgKo47fZpJ113+oyAn9Zti0Cf6H4k6yPcE3WFg==}
 
   '@types/chai@5.2.3':
     resolution: {integrity: sha512-Mw558oeA9fFbv65/y4mHtXDs9bPnFMZAL/jxdPFUpOHHIXX91mcgEHbS5Lahr+pwZFR8A7GQleRWeI6cGFC2UA==}
@@ -9095,6 +9112,18 @@ snapshots:
       '@smithy/util-waiter': 4.6.2
       tslib: 2.9.1
 
+  '@aws-sdk/client-sqs@3.1184.0':
+    dependencies:
+      '@aws-sdk/core': 3.981.2
+      '@aws-sdk/credential-provider-node': 3.972.100
+      '@aws-sdk/middleware-sdk-sqs': 3.972.51
+      '@aws-sdk/types': 3.975.1
+      '@smithy/core': 3.41.1
+      '@smithy/fetch-http-handler': 5.8.1
+      '@smithy/node-http-handler': 4.14.2
+      '@smithy/types': 4.20.0
+      tslib: 2.9.1
+
   '@aws-sdk/client-sqs@3.984.0':
     dependencies:
       '@aws-crypto/sha256-browser': 5.2.0
@@ -9397,6 +9426,13 @@ snapshots:
     dependencies:
       '@aws-sdk/types': 3.975.1
       '@smithy/core': 3.40.0
+      '@smithy/types': 4.20.0
+      tslib: 2.9.1
+
+  '@aws-sdk/middleware-sdk-sqs@3.972.51':
+    dependencies:
+      '@aws-sdk/types': 3.975.1
+      '@smithy/core': 3.41.1
       '@smithy/types': 4.20.0
       tslib: 2.9.1
 
@@ -11002,9 +11038,9 @@ snapshots:
     dependencies:
       hono: 4.13.17
 
-  '@hono/trpc-server@0.4.2(@trpc/server@11.25.2(next@16.4.5(@babel/core@7.29.13(supports-color@8.1.1))(@types/node@26.6.6)(babel-plugin-react-compiler@1.0.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(varlock@1.23.0))(typescript@6.0.3))(hono@4.13.17)':
+  '@hono/trpc-server@0.4.2(@trpc/server@11.25.2(@types/aws-lambda@8.10.164)(next@16.4.5(@babel/core@7.29.13(supports-color@8.1.1))(@types/node@26.6.6)(babel-plugin-react-compiler@1.0.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(varlock@1.23.0))(typescript@6.0.3))(hono@4.13.17)':
     dependencies:
-      '@trpc/server': 11.25.2(next@16.4.5(@babel/core@7.29.13(supports-color@8.1.1))(@types/node@26.6.6)(babel-plugin-react-compiler@1.0.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(varlock@1.23.0))(typescript@6.0.3)
+      '@trpc/server': 11.25.2(@types/aws-lambda@8.10.164)(next@16.4.5(@babel/core@7.29.13(supports-color@8.1.1))(@types/node@26.6.6)(babel-plugin-react-compiler@1.0.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(varlock@1.23.0))(typescript@6.0.3)
       hono: 4.13.17
 
   '@img/colour@1.1.0': {}
@@ -12656,6 +12692,13 @@ snapshots:
       '@trpc/server': 11.25.2(next@16.4.5(@babel/core@7.29.13(supports-color@8.1.1))(@types/node@26.6.6)(babel-plugin-react-compiler@1.0.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(varlock@1.23.0))(typescript@6.0.3)
       typescript: 6.0.3
 
+  '@trpc/server@11.25.2(@types/aws-lambda@8.10.164)(next@16.4.5(@babel/core@7.29.13(supports-color@8.1.1))(@types/node@26.6.6)(babel-plugin-react-compiler@1.0.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(varlock@1.23.0))(typescript@6.0.3)':
+    dependencies:
+      typescript: 6.0.3
+    optionalDependencies:
+      '@types/aws-lambda': 8.10.164
+      next: 16.4.5(@babel/core@7.29.13(supports-color@8.1.1))(@types/node@26.6.6)(babel-plugin-react-compiler@1.0.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(varlock@1.23.0)
+
   '@trpc/server@11.25.2(next@16.4.5(@babel/core@7.29.13(supports-color@8.1.1))(@types/node@26.6.6)(babel-plugin-react-compiler@1.0.0)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(varlock@1.23.0))(typescript@6.0.3)':
     dependencies:
       typescript: 6.0.3
@@ -12714,6 +12757,8 @@ snapshots:
     dependencies:
       tslib: 2.9.1
     optional: true
+
+  '@types/aws-lambda@8.10.164': {}
 
   '@types/chai@5.2.3':
     dependencies:

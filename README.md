@@ -102,11 +102,20 @@ PR 涉及应用代码、共享依赖或工作流时，会构建完整预览并�
 - **应用栈**（`infra/api/template.yaml`，栈名 `zyk-aws-admin-api`）：后端 Lambda（Node 24、arm64、1024 MB、并发上限 10）放在应用私有子网，前面是 HTTP API，只接受 SigV4 签名的请求（`AWS_IAM` 鉴权，没签名返回 403），限速每秒 20 个、突发 50。推送到 main 时由 `.github/workflows/deploy-server.yml` 部署（见下文「后端 CI」）；第一次部署或排查问题时在本地部署（先部署 CI 栈，应用栈要引用它的权限边界）：
 
   ```bash
-  pnpm run db:generate && pnpm -F server run build:lambda && pnpm -F server run build:migrate
+  pnpm run db:generate
+  pnpm -F server run build:lambda
+  pnpm -F server run build:migrate
+  pnpm -F server run build:sync-worker
   cd infra/api
   sam validate --lint
   sam deploy --parameter-overrides MigrationsHash=$(git rev-parse HEAD:packages/db/prisma/migrations)
   ```
+
+  **GitHub 资料后台同步**。Web 的「同步」按钮由 API Lambda 发任务到 SQS，处理 Lambda 拉取 GitHub 最新资料并更新 PostgreSQL。入队后可刷新查看「最后同步」。未配置队列的环境使用即时同步。
+
+  - 首次启用时，先使用 `infra/ci/template.yaml` 更新 `zyk-aws-admin-ci`，保留当前栈参数，再发布应用栈。队列和处理 Lambda 由应用栈创建。
+  - 任务经过最多 5 次接收仍未处理成功时，SQS 将其转入 `zyk-aws-admin-api-github-sync-dlq`。在处理 Lambda 的日志组 `/aws/lambda/zyk-aws-admin-api-github-sync-worker` 按 SQS `messageId` 查失败原因。
+  - 修复后，在 SQS 控制台打开该 DLQ，选 **Start DLQ redrive**，将消息移回源队列 `zyk-aws-admin-api-github-sync`，处理 Lambda 会重新消费。重投时 SQS 会分配新的消息 ID。可先在独立环境验证成功消费、失败进入 DLQ、修复后重投三个步骤。
 
   - 密钥（`BETTER_AUTH_SECRET`、`DATABASE_URL`、`GITHUB_TOKEN`）在部署时从应用密钥 `zyk-aws-admin-base/app` 读取，写进 Lambda 的环境变量：有权限查看 Lambda 配置的人能在控制台看到明文。
   - 修改应用密钥后要重新部署并把 `SecretRevision` 加 1（`sam deploy --parameter-overrides SecretRevision=2`），否则 CloudFormation 不会重新读取，函数还在用旧值。

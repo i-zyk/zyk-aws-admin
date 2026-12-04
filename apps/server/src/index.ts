@@ -2,11 +2,11 @@ import { serve } from "@hono/node-server";
 
 import { createApp } from "./app";
 import { ENV } from "./env.server";
-import { auth, db, github, goGateway } from "./services";
+import { auth, db, enqueueGithubSync, github, goGateway } from "./services";
 
 // 本地开发和 `pnpm start` 的入口；Lambda 入口见 lambda.ts
 const app = createApp(
-	{ auth, db, github, goGateway },
+	{ auth, db, enqueueGithubSync, github, goGateway },
 	{ corsOrigin: ENV.CORS_ORIGIN }
 );
 

@@ -25,6 +25,7 @@ const lambdaEnvSchema = z.object({
 		.optional(),
 	DATABASE_POOL_MAX: z.coerce.number().int().positive().optional(),
 	DATABASE_URL: z.string().min(1),
+	GITHUB_SYNC_QUEUE_URL: optionalString.pipe(z.url().optional()),
 	GITHUB_TOKEN: optionalString,
 	GO_GATEWAY_PREVIEW_ID: optionalString.pipe(
 		z.string().regex(previewIdPattern).optional()

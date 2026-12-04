@@ -116,6 +116,7 @@ jobs:
         run: |
           pnpm -F server run build:lambda
           pnpm -F server run build:migrate
+          pnpm -F server run build:sync-worker
 
       - uses: aws-actions/setup-sam@v3
         with:

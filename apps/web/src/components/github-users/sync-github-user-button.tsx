@@ -12,7 +12,7 @@ type ButtonProps = Parameters<typeof Button>[0];
 
 /**
  * 「同步」（R08）：按 githubId 从 GitHub 重新拉取资料，列表行和详情页共用。
- * 成功提示「已同步」并让 byId、list 失效；失败按 appCode 提示（GitHub 404 用同步场景文案）。
+ * 后台任务入队后提示稍后刷新。即时同步完成后让 byId、list 失效。
  * 记录已被删除（RECORD_NOT_FOUND）时也让查询失效，页面随之显示「记录不存在」或刷新列表。
  * 请求进行中和失效查询重新拉取完成前按钮保持禁用，避免连点浪费 GitHub 额度。
  */
@@ -46,7 +46,11 @@ export function SyncGithubUserButton({
 					await invalidateRecordQueries();
 				}
 			},
-			onSuccess: async () => {
+			onSuccess: async (result) => {
+				if (result.syncQueued) {
+					toast.info("已提交同步任务，请稍后刷新查看");
+					return;
+				}
 				toast.success("已同步");
 				await invalidateRecordQueries();
 			},
@@ -54,7 +58,7 @@ export function SyncGithubUserButton({
 	);
 
 	const handleClick = useCallback(() => {
-		mutate({ id });
+		mutate({ background: true, id });
 	}, [id, mutate]);
 
 	return (

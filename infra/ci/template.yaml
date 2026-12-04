@@ -40,7 +40,7 @@ Resources:
       com.aws.cloudformation.Context:
         why: Upper bound for every IAM role and user in the app stack
         must:
-          - Only what the app needs (Lambda logs, Lambda VPC ENIs, invoking the HTTP API, sending to the security event bus); widening it widens what a leaked CI key can do
+          - Only what the app needs (Lambda logs and VPC ENIs, HTTP API invocation, security events and GitHub sync queue access)
     Properties:
       Path: /zyk-aws-admin/
       Description: Permissions boundary for zyk-aws-admin app stack identities
@@ -76,6 +76,14 @@ Resources:
             Effect: Allow
             Action: events:PutEvents
             Resource: !Sub "arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:event-bus/zyk-aws-admin-security"
+          - Sid: GithubSyncQueue
+            Effect: Allow
+            Action:
+              - sqs:SendMessage
+              - sqs:ReceiveMessage
+              - sqs:DeleteMessage
+              - sqs:GetQueueAttributes
+            Resource: !Sub "arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:${AppStackName}-github-sync"
 
   # CodeDeploy 角色由 CI 栈创建，应用栈只能把它交给 CodeDeploy。
   ApiCodeDeployRole:
@@ -161,6 +169,49 @@ Resources:
                 Effect: Allow
                 Action: lambda:*
                 Resource: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AppStackName}-*"
+              - Sid: ManageGithubSyncQueues
+                Effect: Allow
+                Action:
+                  - sqs:CreateQueue
+                  - sqs:DeleteQueue
+                  - sqs:GetQueueAttributes
+                  - sqs:GetQueueUrl
+                  - sqs:ListQueueTags
+                  - sqs:SetQueueAttributes
+                  - sqs:TagQueue
+                  - sqs:UntagQueue
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:${AppStackName}-github-sync"
+                  - !Sub "arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:${AppStackName}-github-sync-dlq"
+              - Sid: CreateGithubSyncMapping
+                Effect: Allow
+                Action: lambda:CreateEventSourceMapping
+                Resource: "*"
+                Condition:
+                  ArnEquals:
+                    lambda:FunctionArn: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AppStackName}-github-sync-worker"
+                  StringEquals:
+                    aws:RequestTag/GitSpaceSyncStack: !Ref AppStackName
+              - Sid: TagGithubSyncMappingOnCreate
+                Effect: Allow
+                Action: lambda:TagResource
+                Resource: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:event-source-mapping:*"
+                Condition:
+                  StringEquals:
+                    aws:RequestTag/GitSpaceSyncStack: !Ref AppStackName
+              - Sid: ManageGithubSyncMapping
+                Effect: Allow
+                Action:
+                  - lambda:DeleteEventSourceMapping
+                  - lambda:GetEventSourceMapping
+                  - lambda:ListTags
+                  - lambda:UpdateEventSourceMapping
+                Resource: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:event-source-mapping:*"
+                Condition:
+                  StringEquals:
+                    aws:ResourceTag/GitSpaceSyncStack: !Ref AppStackName
+                  ArnEqualsIfExists:
+                    lambda:FunctionArn: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AppStackName}-github-sync-worker"
               # 函数地址（Function URL）可以绕过 API Gateway 的 IAM 鉴权直接对外，禁止创建
               - Sid: NoFunctionUrls
                 Effect: Deny
