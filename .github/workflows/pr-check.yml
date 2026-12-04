@@ -1,0 +1,68 @@
+# PR 检查：lint、类型检查、单元测试，和 main 上部署前跑的检查一致，问题在合并前暴露。
+# 以前 PR 上只有预览构建（不跑 lint），lint 不过的代码合并后才在 main 的部署里失败，连带别的改动也部署不了。
+#
+# 用 pull_request（不是 pull_request_target）：跑的是 PR 自己的代码，只有只读令牌、拿不到仓库密钥，
+# 外部 fork 的 PR 也可以安全地跑。
+name: PR check
+
+on:
+  pull_request:
+    branches: [main]
+
+# 同一个 PR 推了新提交，取消还在跑的旧检查
+concurrency:
+  group: pr-check-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Lint, type check and test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      # 测试会在这个实例上创建各自的 *_test 库
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: zyk_aws_admin
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://ci:ci@localhost:5432/zyk_aws_admin
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: pnpm/action-setup@v6
+
+      # 和 Lambda 运行时（nodejs24.x）一致
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Generate Prisma client
+        run: pnpm run db:generate
+
+      # 整个仓库，包括 infra 下的脚本
+      - name: Lint
+        run: pnpm run check
+
+      # 所有包（部署工作流只检查各自的包）
+      - name: Type check
+        run: pnpm run check-types
+
+      - name: Test
+        run: pnpm run test

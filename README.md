@@ -117,6 +117,7 @@ PR 涉及应用代码、共享依赖或工作流时，会构建完整预览并�
   - CloudFormation 服务角色 `CloudFormationRole`（`production` 环境变量 `AWS_CFN_ROLE_ARN`）：真正创建应用栈资源，限定在应用栈的资源类型和名称前缀；CI 部署过一次后，应用栈会记住这个角色，之后本地部署也用它。
   - 权限边界 `AppBoundary`：服务角色只能创建或修改挂了它的 IAM 角色和用户，应用栈里的角色和用户都挂着它。部署密钥泄露时，攻击者能做的事超不出这个边界（写日志、Lambda 在 VPC 里建网卡、调用 API）。
   - 工作流：Biome、类型检查、测试（PostgreSQL 18 容器）→ 打包两个函数 → `sam deploy --config-env ci --role-arn ...` → 经 `admin.izyk.online` 冒烟测试。基础栈和 CI 栈不进 CI。
+  - PR 检查（`.github/workflows/pr-check.yml`）：每个提到 main 的 PR 都跑一遍同样的 Biome、全部包的类型检查和测试，问题在合并前暴露。用 `pull_request` 事件，只有只读令牌、拿不到密钥。
   - 换部署密钥：`aws iam create-access-key --user-name <输出 DeployUserName>`，用管道把两个值分别写进 `gh secret set AWS_ACCESS_KEY_ID --env production` 和 `gh secret set AWS_SECRET_ACCESS_KEY --env production`（做法和下文 Worker 密钥一样），再删掉旧密钥。
 - **巡检与告警**（`infra/monitoring/template.yaml`，栈名 `zyk-aws-admin-monitoring`，本地手动部署）：CloudWatch Synthetics 巡检每 5 分钟从公网经 Cloudflare 访问一次网站，三步依次检查登录页、`/trpc/healthCheck` 和 `/trpc/readiness`（数据库 `SELECT 1` + Go 网关 `/ready`）。连续两次（10 分钟）失败就发邮件告警，恢复时再发一封。每次运行 $0.0012，约 $10/月。
   - 同一个栈还有数据库连接数告警（`zyk-aws-admin-monitoring-db-connections-high`）：连接数超过 40（应用大约 60 个就会用完）持续 2 分钟就发邮件。
