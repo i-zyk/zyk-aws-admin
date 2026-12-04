@@ -54,6 +54,12 @@ Parameters:
     # packages/db/prisma/migrations 的哈希，由 CI 计算传入；不传时是 none，同样会触发一次迁移（重复执行不做任何事）
     Description: Hash of the migrations directory; a change triggers the migration custom resource
 
+  SecurityEventBusName:
+    Type: String
+    Default: zyk-aws-admin-security
+    AllowedPattern: '^[A-Za-z0-9._-]{1,256}$'
+    # 安全事件栈（infra/security）的总线；CI 栈的权限边界只允许发到这个名字
+    Description: EventBridge bus for security events (infra/security)
   GoGatewayUrl:
     Type: String
     Default: production
@@ -109,6 +115,11 @@ Resources:
       Timeout: 20
       # 最多 10 个实例 × 每个 2 个连接 = 20 个数据库连接；同时限制异常流量下的费用
       ReservedConcurrentExecutions: 10
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: events:PutEvents
+              Resource: !Sub "arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:event-bus/${SecurityEventBusName}"
       VpcConfig:
         SubnetIds: !Split
           - ","
@@ -131,6 +142,8 @@ Resources:
             - UseProductionGoGateway
             - !ImportValue zyk-go-gateway-prod-Url
             - !Ref GoGatewayUrl
+          # IP 被拉黑时发事件到这个总线（apps/server/src/security-events.ts）
+          SECURITY_EVENT_BUS_NAME: !Ref SecurityEventBusName
           # 应用不读这个变量，只用来让 SecretRevision 变化时函数配置跟着变，触发重新读取密钥
           APP_SECRET_REVISION: !Ref SecretRevision
           BETTER_AUTH_SECRET: !Sub "{{resolve:secretsmanager:${BaseStackName}/app:SecretString:BETTER_AUTH_SECRET}}"

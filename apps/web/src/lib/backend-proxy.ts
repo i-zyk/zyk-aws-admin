@@ -19,7 +19,7 @@ export interface BackendEnv {
 
 const BACKEND_PATH = /^\/(?:api\/auth|trpc)(?:\/|$)/;
 
-/** 真实客户端 IP 的请求头，和 packages/auth 的 CLIENT_IP_HEADER 一致；后端注册和登录限流按它计数 */
+/** 真实客户端 IP 的请求头，和 packages/auth/src/security.ts 的 CLIENT_IP_HEADER 一致；后端注册和登录限流按它计数 */
 const CLIENT_IP_HEADER = "x-client-ip";
 
 /**

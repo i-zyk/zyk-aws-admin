@@ -7,9 +7,9 @@ import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import {
 	AUTH_RATE_LIMIT_MAX_REQUESTS,
 	type AuthConfig,
-	CLIENT_IP_HEADER,
 	createAuth,
 } from "./index";
+import { CLIENT_IP_HEADER } from "./security";
 
 const TEST_CONFIG: AuthConfig = {
 	BETTER_AUTH_SECRET: "test-secret-for-vitest-only-0123456789abcdef",

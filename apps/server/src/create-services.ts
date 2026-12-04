@@ -4,6 +4,8 @@ import { type AuthConfig, createAuth } from "@zyk-aws-admin/auth";
 import { createPrismaClient } from "@zyk-aws-admin/db";
 import type { DatabaseConfig } from "@zyk-aws-admin/db/config";
 
+import { createSecurityEventPublisher } from "./security-events";
+
 /** 本地 Node 服务和 Lambda 共用的配置；两边各自负责读取和校验 */
 export interface ServerConfig extends AuthConfig, DatabaseConfig {
 	/** 数据库连接池上限，不传用 pg 默认值；Lambda 要设小，见 PrismaClientOptions */
@@ -14,6 +16,8 @@ export interface ServerConfig extends AuthConfig, DatabaseConfig {
 	GO_GATEWAY_PREVIEW_ID?: string;
 	/** Go 网关地址；本地通过隧道访问，Lambda 使用内部 ALB 地址 */
 	GO_GATEWAY_URL?: string;
+	/** 安全事件（IP 被拉黑）发往的 EventBridge 总线名；不配置时只记日志（本地开发、PR 预览） */
+	SECURITY_EVENT_BUS_NAME?: string;
 }
 
 export function createServices(config: ServerConfig) {
@@ -21,7 +25,11 @@ export function createServices(config: ServerConfig) {
 		maxConnections: config.DATABASE_POOL_MAX,
 	});
 	return {
-		auth: createAuth(config, db),
+		auth: createAuth(config, db, {
+			onSecurityEvent: createSecurityEventPublisher(
+				config.SECURITY_EVENT_BUS_NAME
+			),
+		}),
 		db,
 		github: createGithubClient({ token: config.GITHUB_TOKEN }),
 		goGateway: createGoGatewayClient({
