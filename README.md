@@ -43,6 +43,8 @@ This project was created with [Better-T-Stack](https://github.com/AmanVarshney01
 
 PR 涉及应用代码、共享依赖或工作流时，会构建完整预览并验证登录和记录读写。仅修改根 README 或 `docs/` 下的 Markdown 时，只做差异检查。生产 Go 网关专用配置走轻量校验，部署前按 [生产 Go 网关说明](docs/go-gateway-production.md) 核对线上差异。PR 关闭后，GitHub Actions 在后台回收已创建的预览资源，结果可在对应的 `cleanup` 任务中查看。
 
+将关联了 PR 的 Jira 工单移到「审查中」时，自动化会给该 PR 添加 `jira-preview` 标签并启动完整预览。这个标签也可用于只有文档改动的 PR。
+
 - **开发 Go 网关**由 `infra/cdk/dev-app.ts` 管理，提供 PR 预览共用的 ECS 集群和内部 ALB 监听器。在仓库根目录开始执行以下命令，可以对照现有开发栈：
 
   ```bash
