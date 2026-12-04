@@ -104,6 +104,7 @@ Resources:
                   - !Sub "arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:zyk-aws-admin-api-live-lambda-errors"
                   - !Sub "arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:zyk-aws-admin-security-blocklist-function-errors"
                   - !Sub "arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:zyk-aws-admin-security-event-delivery-failed"
+                  - !Sub "arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:zyk-aws-admin-monitoring-db-connections-high"
             - type: metric
               x: 12
               y: 2
@@ -317,13 +318,22 @@ Resources:
               width: 6
               height: 6
               properties:
-                title: 连接数
+                title: 连接数（超过 40 告警，约 60 用完）
                 view: timeSeries
                 region: !Ref AWS::Region
                 stat: Maximum
-                period: 300
+                period: 60
                 metrics:
                   - [AWS/RDS, DatabaseConnections, DBInstanceIdentifier, !Ref DbInstanceId, { label: 连接数 }]
+                # 和监控栈的 DbConnectionsHighAlarm 一致；上限是压测实测（infra/loadtest/README.md）
+                annotations:
+                  horizontal:
+                    - label: 告警线
+                      value: 40
+                      color: "#ff7f0e"
+                    - label: 应用连接上限（约）
+                      value: 60
+                      color: "#d62728"
             - type: metric
               x: 12
               y: 27
