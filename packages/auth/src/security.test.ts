@@ -1,4 +1,6 @@
+import type { Database } from "@zyk-aws-admin/db";
 import {
+	connectionClosedError,
 	createTestDatabase,
 	resetTestDatabase,
 } from "@zyk-aws-admin/db/testing";
@@ -154,6 +156,30 @@ describe("recordLoginFailure", () => {
 		} finally {
 			await Promise.all(instances.map((instance) => instance.$disconnect()));
 		}
+	});
+});
+
+describe("isIpBlocked 遇到已断开的连接", () => {
+	const fakeDb = (findFirst: () => Promise<unknown>) =>
+		({ blockedIp: { findFirst } }) as unknown as Database;
+
+	it("重试一次，用新连接查出结果", async () => {
+		const findFirst = vi
+			.fn()
+			.mockRejectedValueOnce(connectionClosedError())
+			.mockResolvedValueOnce({ ip: "203.0.113.9" });
+
+		expect(await isIpBlocked(fakeDb(findFirst), "203.0.113.9")).toBe(true);
+		expect(findFirst).toHaveBeenCalledTimes(2);
+	});
+
+	it("其他错误不重试，直接抛出", async () => {
+		const findFirst = vi.fn().mockRejectedValue(new Error("boom"));
+
+		await expect(isIpBlocked(fakeDb(findFirst), "203.0.113.9")).rejects.toThrow(
+			"boom"
+		);
+		expect(findFirst).toHaveBeenCalledTimes(1);
 	});
 });
 

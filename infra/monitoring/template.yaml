@@ -36,6 +36,16 @@ Parameters:
     Default: syn-nodejs-puppeteer-19.1
     Description: Synthetics runtime version
 
+  DbInstanceId:
+    Type: String
+    Default: zyk-aws-admin-base-database-iym916wwopny
+    Description: RDS instance watched by the connection alarm (zyk-aws-admin-base stack)
+
+  DbConnectionsAlarmThreshold:
+    Type: Number
+    Default: 40
+    Description: Alarm when the RDS instance has more connections than this (the app gets about 60)
+
 Resources:
   # ---------------------------------------------------------------- 巡检产物（截图、日志、报告）
   CanaryArtifactsBucket:
@@ -276,6 +286,30 @@ Resources:
       Threshold: 100
       ComparisonOperator: LessThanThreshold
       TreatMissingData: breaching
+      AlarmActions: [!Ref AlertTopic]
+      OKActions: [!Ref AlertTopic]
+
+  # 数据库连接数（压测实测：db.t4g.micro 给应用的连接大约 60 个，占满后所有要查数据库的接口都返回 503，
+  # 见 infra/loadtest/README.md）。平时生产最多 10 个（预留并发 10 × 每实例 1 个），
+  # 到 40 说明有东西在大量开连接（并发被调高、冻结的实例占着连接、别的程序连了进来），趁还没占满处理。
+  # 1 分钟一个点，3 分钟里有 2 分钟超过才告警，躲开一闪而过的尖峰。
+  DbConnectionsHighAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-db-connections-high"
+      AlarmDescription: !Sub "RDS ${DbInstanceId} has more than ${DbConnectionsAlarmThreshold} connections; the app runs out at about 60 and every database query then fails (Prisma P2037). Check Lambda concurrency and pg_stat_activity."
+      Namespace: AWS/RDS
+      MetricName: DatabaseConnections
+      Dimensions:
+        - Name: DBInstanceIdentifier
+          Value: !Ref DbInstanceId
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 2
+      Threshold: !Ref DbConnectionsAlarmThreshold
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: missing
       AlarmActions: [!Ref AlertTopic]
       OKActions: [!Ref AlertTopic]
 

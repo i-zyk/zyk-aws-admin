@@ -68,7 +68,11 @@ PR 涉及应用代码、共享依赖或工作流时，会构建完整预览并�
 - **后端**：`apps/server` 部署到 AWS Lambda（API Gateway HTTP API，IAM 鉴权），用 AWS SAM 管理；浏览器只访问 `admin.izyk.online`，由 Cloudflare Worker 签名后转发过去（见下文「Worker 转发」）。
   - Lambda 入口是 `src/lambda.ts`，本地 Node 入口是 `src/index.ts`，两者共用 `src/app.ts`。
   - `pnpm -F server run build:lambda` 把所有依赖打进 `apps/server/dist-lambda/`（Handler：`index.handler`），部署时不需要 `node_modules`。打包前先 `pnpm run db:generate`。
-  - Lambda 上没有 `.env` 和 varlock CLI，环境变量由 `src/lambda-env.ts` 用 zod 校验，规则和 `apps/server/.env.schema` 保持一致。另有 `DATABASE_POOL_MAX`（数据库连接池上限，Lambda 建议设 2）。
+  - Lambda 上没有 `.env` 和 varlock CLI，环境变量由 `src/lambda-env.ts` 用 zod 校验，规则和 `apps/server/.env.schema` 保持一致。另有两个只在 Lambda 上设置的数据库变量：
+    - `DATABASE_POOL_MAX`（连接池上限，设 1）：一个实例同时只处理一个请求，多了也只是空占数据库连接。
+    - `DATABASE_IDLE_SESSION_TIMEOUT_SECONDS`（设 60）：连接空闲超过这个秒数由数据库断开。冻结的 Lambda 实例占着的连接因此能很快释放。
+    - 压测实测 db.t4g.micro 给应用的连接大约 60 个，占满后所有要查数据库的接口都返回 503（见 `infra/loadtest/README.md`），所以预留并发 × 连接池上限要远小于 60。
+    - 实例被唤醒时，第一个查询可能用到已被断开的连接。每个请求的第一个查询是黑名单检查（`isIpBlocked`），遇到这种错误会重试一次。
 - **基础设施**（`infra/base/template.yaml`，us-east-2，栈名 `zyk-aws-admin-base`）：VPC（两个可用区，公有 / 应用私有 / 数据库私有子网）、NAT、RDS PostgreSQL 18（`db.t4g.micro`，单可用区）、SSH 跳板机、应用密钥和 Lambda 代码包桶。在本地手动部署：
 
   ```bash
@@ -115,6 +119,7 @@ PR 涉及应用代码、共享依赖或工作流时，会构建完整预览并�
   - 工作流：Biome、类型检查、测试（PostgreSQL 18 容器）→ 打包两个函数 → `sam deploy --config-env ci --role-arn ...` → 经 `admin.izyk.online` 冒烟测试。基础栈和 CI 栈不进 CI。
   - 换部署密钥：`aws iam create-access-key --user-name <输出 DeployUserName>`，用管道把两个值分别写进 `gh secret set AWS_ACCESS_KEY_ID --env production` 和 `gh secret set AWS_SECRET_ACCESS_KEY --env production`（做法和下文 Worker 密钥一样），再删掉旧密钥。
 - **巡检与告警**（`infra/monitoring/template.yaml`，栈名 `zyk-aws-admin-monitoring`，本地手动部署）：CloudWatch Synthetics 巡检每 5 分钟从公网经 Cloudflare 访问一次网站，三步依次检查登录页、`/trpc/healthCheck` 和 `/trpc/readiness`（数据库 `SELECT 1` + Go 网关 `/ready`）。连续两次（10 分钟）失败就发邮件告警，恢复时再发一封。每次运行 $0.0012，约 $10/月。
+  - 同一个栈还有数据库连接数告警（`zyk-aws-admin-monitoring-db-connections-high`）：连接数超过 40（应用大约 60 个就会用完）持续 2 分钟就发邮件。
   - 部署（仓库是公开的，告警邮箱不写进仓库，部署时传入）：
 
     ```bash

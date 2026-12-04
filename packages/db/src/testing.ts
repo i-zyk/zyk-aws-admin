@@ -11,6 +11,7 @@ import path from "node:path";
 
 import { Client } from "pg";
 
+import { Prisma } from "../prisma/generated/client";
 import type { Database } from "./index";
 import { createPrismaClient } from "./index";
 
@@ -160,5 +161,20 @@ export async function resetTestDatabase(db: Database): Promise<void> {
 		.join(", ");
 	await db.$executeRawUnsafe(
 		`TRUNCATE TABLE ${tableList} RESTART IDENTITY CASCADE`
+	);
+}
+
+/**
+ * 「连接已被数据库断开」的查询错误，和 driver adapter 实际抛出的一致
+ * （packages/db/src/index.test.ts 用真实连接验证过格式），给其他包的单元测试用。
+ */
+export function connectionClosedError(): Prisma.PrismaClientKnownRequestError {
+	return new Prisma.PrismaClientKnownRequestError(
+		"Server has closed the connection.",
+		{
+			clientVersion: Prisma.prismaVersion.client,
+			code: "P2010",
+			meta: { driverAdapterError: { cause: { kind: "ConnectionClosed" } } },
+		}
 	);
 }

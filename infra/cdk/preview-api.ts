@@ -277,7 +277,9 @@ export function addPreviewApi(
 				.unsafeUnwrap(),
 			BETTER_AUTH_URL: previewSiteUrl.valueAsString,
 			CORS_ORIGIN: previewSiteUrl.valueAsString,
-			DATABASE_POOL_MAX: "2",
+			// 和生产一致：每个实例 1 个连接，空闲 60 秒由数据库断开（见 infra/api/template.yaml）
+			DATABASE_IDLE_SESSION_TIMEOUT_SECONDS: "60",
+			DATABASE_POOL_MAX: "1",
 			GO_GATEWAY_PREVIEW_ID: previewId,
 			GO_GATEWAY_URL: `http://${previewAlbDns.valueAsString}:${previewPort}`,
 			NODE_ENV: "production",
