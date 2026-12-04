@@ -1,0 +1,126 @@
+AWSTemplateFormatVersion: "2010-09-09"
+# 压测机（学习计划第 1 项：找出系统在多大压力下开始出错）。临时栈：压测时建，测完就删。
+# 本地手动部署（见 samconfig.toml），不经过 CI。
+# 会上传到 AWS 的说明文字（Description、参数说明、输出说明）用英文：中文在 CloudFormation 里会变成 ???。
+Description: >-
+  zyk-aws-admin load test runner: one temporary EC2 instance with k6 that sends SigV4-signed
+  requests straight to the HTTP API. Delete the stack after the test.
+
+# 为什么是 EC2：本机走代理，有 IPv4/IPv6 两个出口、带宽也不稳定，测出来的数字不干净；
+# 同一区域的 EC2 离 API Gateway 近，网络不会先成为瓶颈。
+# 为什么直接打 API Gateway：Cloudflare 的服务条款不允许对它做压测，而且免费套餐的限流规则会先拦下来。
+#
+# 安全：
+#   - 没有入站规则、没有 SSH 密钥，只能用 SSM 下发命令（aws ssm send-command / start-session）；
+#   - 实例角色只能调用这一个 HTTP API（execute-api:Invoke），碰不到别的资源；
+#   - 开机 3 小时后自动关机，关机即销毁（InstanceInitiatedShutdownBehavior: terminate），忘了删栈也不会一直计费。
+# 费用：c7i-flex.large 约 $0.08/小时（免费套餐额度内），加上公网 IPv4 $0.005/小时。
+
+Parameters:
+  ApiId:
+    Type: String
+    Default: dopa3ezv96
+    Description: HTTP API id the runner may invoke (zyk-aws-admin-api stack)
+  SubnetId:
+    Type: AWS::EC2::Subnet::Id
+    Default: subnet-016de185ae08a670b
+    Description: Public subnet of the base VPC (route to the internet gateway)
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Default: vpc-0dd311364b55f5288
+    Description: Base VPC
+  InstanceType:
+    Type: String
+    # 账户是免费套餐，只能开免费套餐可用的类型；c7i-flex.large 是其中最适合压测的（2 vCPU、4 GiB、x86）
+    Default: c7i-flex.large
+    Description: Runner instance type (x86_64, must be Free Tier eligible on this account)
+  K6Version:
+    Type: String
+    Default: v2.4.0
+    AllowedPattern: '^v[0-9]+\.[0-9]+\.[0-9]+$'
+    Description: k6 release installed on the runner
+  LifetimeMinutes:
+    Type: Number
+    Default: 180
+    MinValue: 30
+    MaxValue: 480
+    Description: The instance shuts down (and terminates) after this many minutes
+
+Resources:
+  RunnerSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Load test runner, no inbound access (SSM only)
+      VpcId: !Ref VpcId
+      SecurityGroupEgress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+          Description: HTTPS to API Gateway, SSM, GitHub (k6 download) and jslib.k6.io
+
+  RunnerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"
+      Policies:
+        - PolicyName: invoke-api
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: execute-api:Invoke
+                Resource: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*"
+
+  RunnerInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref RunnerRole]
+
+  Runner:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: "{{resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64}}"
+      InstanceType: !Ref InstanceType
+      IamInstanceProfile: !Ref RunnerInstanceProfile
+      InstanceInitiatedShutdownBehavior: terminate
+      MetadataOptions:
+        HttpTokens: required
+      NetworkInterfaces:
+        - DeviceIndex: "0"
+          SubnetId: !Ref SubnetId
+          AssociatePublicIpAddress: true
+          GroupSet: [!Ref RunnerSecurityGroup]
+      Tags:
+        - Key: Name
+          Value: zyk-aws-admin-loadtest
+      # 开机：定好自动关机时间、调高文件句柄上限（k6 每个连接占一个）、装 k6
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -euxo pipefail
+          shutdown -h +${LifetimeMinutes}
+          echo '* soft nofile 65535' >> /etc/security/limits.conf
+          echo '* hard nofile 65535' >> /etc/security/limits.conf
+          cd /tmp
+          curl -fsSL -o k6.tar.gz https://github.com/grafana/k6/releases/download/${K6Version}/k6-${K6Version}-linux-amd64.tar.gz
+          tar -xzf k6.tar.gz
+          install -m 0755 k6-${K6Version}-linux-amd64/k6 /usr/local/bin/k6
+          mkdir -p /opt/loadtest/results
+          k6 version > /opt/loadtest/ready
+
+Outputs:
+  InstanceId:
+    Description: Runner instance id, for aws ssm send-command
+    Value: !Ref Runner
+  ApiEndpoint:
+    Description: HTTP API endpoint the runner targets
+    Value: !Sub "https://${ApiId}.execute-api.${AWS::Region}.amazonaws.com"
