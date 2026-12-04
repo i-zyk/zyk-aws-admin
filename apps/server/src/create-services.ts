@@ -8,6 +8,8 @@ import { createSecurityEventPublisher } from "./security-events";
 
 /** 本地 Node 服务和 Lambda 共用的配置；两边各自负责读取和校验 */
 export interface ServerConfig extends AuthConfig, DatabaseConfig {
+	/** 数据库连接空闲多少秒后由数据库断开，不传不限；Lambda 要设，见 PrismaClientOptions */
+	DATABASE_IDLE_SESSION_TIMEOUT_SECONDS?: number;
 	/** 数据库连接池上限，不传用 pg 默认值；Lambda 要设小，见 PrismaClientOptions */
 	DATABASE_POOL_MAX?: number;
 	/** GitHub token，只在服务端使用，不进入任何响应 */
@@ -22,6 +24,7 @@ export interface ServerConfig extends AuthConfig, DatabaseConfig {
 
 export function createServices(config: ServerConfig) {
 	const db = createPrismaClient(config, {
+		idleSessionTimeoutSeconds: config.DATABASE_IDLE_SESSION_TIMEOUT_SECONDS,
 		maxConnections: config.DATABASE_POOL_MAX,
 	});
 	return {

@@ -8,24 +8,56 @@ export type { GithubUser } from "../prisma/generated/client";
 
 export interface PrismaClientOptions {
 	/**
+	 * 连接空闲超过这么多秒，由数据库主动断开（会话级 idle_session_timeout，只影响本客户端的连接）。
+	 * Lambda 实例被冻结时连接池里的连接还占着数据库的名额，实例回收前一直不释放；
+	 * 并发一高，冻结的实例能把数据库连接占满（压测记录见 infra/loadtest/README.md）。
+	 * 断开后实例再被唤醒，第一个查询可能拿到已断开的连接而失败，见 isConnectionClosedError。
+	 */
+	idleSessionTimeoutSeconds?: number;
+	/**
 	 * 连接池最多保持的连接数，不传时用 pg 的默认值（10）。
 	 * Lambda 每个实例各有一个连接池，并发高时连接数是「实例数 × 上限」，要设小。
 	 */
 	maxConnections?: number;
 }
 
+const MS_PER_SECOND = 1000;
+
 export function createPrismaClient(
 	env: DatabaseConfig,
-	{ maxConnections }: PrismaClientOptions = {}
+	{ maxConnections, idleSessionTimeoutSeconds }: PrismaClientOptions = {}
 ) {
 	const adapter = new PrismaPg({
 		connectionString: env.DATABASE_URL,
 		max: maxConnections,
+		// 建连接时带上会话参数，等同于每个连接执行 SET idle_session_timeout
+		...(idleSessionTimeoutSeconds
+			? {
+					options: `-c idle_session_timeout=${idleSessionTimeoutSeconds * MS_PER_SECOND}`,
+				}
+			: {}),
 	});
 	return new PrismaClient({ adapter });
 }
 
 export type Database = ReturnType<typeof createPrismaClient>;
+
+interface ConnectionClosedMeta {
+	driverAdapterError?: { cause?: { kind?: unknown } };
+}
+
+/**
+ * 查询失败是因为连接已经被数据库断开（driver adapter 报 ConnectionClosed）。
+ * 连接池会丢掉这个连接，同一个查询再执行一次就会用新连接。
+ * 只有确定重试安全的查询（只读）才应该据此重试。
+ */
+export function isConnectionClosedError(error: unknown): boolean {
+	if (!(error instanceof Prisma.PrismaClientKnownRequestError)) {
+		return false;
+	}
+	const meta = error.meta as ConnectionClosedMeta | undefined;
+	return meta?.driverAdapterError?.cause?.kind === "ConnectionClosed";
+}
 
 const UNIQUE_CONSTRAINT_ERROR_CODE = "P2002";
 

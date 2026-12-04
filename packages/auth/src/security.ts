@@ -11,7 +11,7 @@
  */
 import { isIP } from "node:net";
 
-import type { Database } from "@zyk-aws-admin/db";
+import { type Database, isConnectionClosedError } from "@zyk-aws-admin/db";
 
 /** 登录失败的计数窗口（秒） */
 export const LOGIN_FAILURE_WINDOW_SECONDS = 15 * 60;
@@ -130,15 +130,31 @@ export async function recordLoginFailure(
 	};
 }
 
-/** 这个 IP 现在是否在黑名单里 */
+/**
+ * 这个 IP 现在是否在黑名单里。
+ *
+ * 它是每个请求的第一个数据库查询（apps/server 的中间件），Lambda 实例刚被唤醒时，
+ * 连接池里的连接可能已被数据库断开（idle_session_timeout）。遇到这种情况重试一次：
+ * 失败的连接已被连接池丢掉，重试用新连接；只读查询，重试安全。
+ */
 export async function isIpBlocked(
 	db: Database,
 	ip: string,
 	now: Date = new Date()
 ): Promise<boolean> {
-	const blocked = await db.blockedIp.findFirst({
-		select: { ip: true },
-		where: { blockedUntil: { gt: now }, ip },
-	});
+	const query = () =>
+		db.blockedIp.findFirst({
+			select: { ip: true },
+			where: { blockedUntil: { gt: now }, ip },
+		});
+	let blocked: Awaited<ReturnType<typeof query>>;
+	try {
+		blocked = await query();
+	} catch (error) {
+		if (!isConnectionClosedError(error)) {
+			throw error;
+		}
+		blocked = await query();
+	}
 	return blocked !== null;
 }

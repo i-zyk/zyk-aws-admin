@@ -18,6 +18,11 @@ const lambdaEnvSchema = z.object({
 	BETTER_AUTH_SECRET: z.string().min(32),
 	BETTER_AUTH_URL: z.url(),
 	CORS_ORIGIN: z.url(),
+	DATABASE_IDLE_SESSION_TIMEOUT_SECONDS: z.coerce
+		.number()
+		.int()
+		.positive()
+		.optional(),
 	DATABASE_POOL_MAX: z.coerce.number().int().positive().optional(),
 	DATABASE_URL: z.string().min(1),
 	GITHUB_TOKEN: optionalString,

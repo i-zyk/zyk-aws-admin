@@ -91,7 +91,7 @@ Resources:
         why: Hono API (apps/server/src/lambda.ts), bundle built by pnpm -F server run build:lambda
         must:
           - Run in the app private subnets with the base LambdaSecurityGroup; the DB only allows that group
-          - Reserved concurrency x DATABASE_POOL_MAX must stay below the DB connection limit (~80 on db.t4g.micro)
+          - Reserved concurrency x DATABASE_POOL_MAX must stay well below the DB connection limit (about 60 for the app on db.t4g.micro, see infra/loadtest/README.md)
           - Route production HTTP API events through the live alias for gradual deployments
     Properties:
       CodeUri: ../../apps/server/dist-lambda
@@ -135,7 +135,11 @@ Resources:
           NODE_OPTIONS: --enable-source-maps
           # Lambda 的 Node 20+ 运行时默认不加载 RDS 证书，要显式指定，DATABASE_URL 的 sslmode=verify-full 才能校验通过
           NODE_EXTRA_CA_CERTS: /var/runtime/ca-cert.pem
-          DATABASE_POOL_MAX: "2"
+          # 每个实例 1 个连接：Lambda 一个实例同时只处理一个请求，多了也只是空占数据库的名额。
+          # 数据库给应用的连接大约 60 个（压测实测，见 infra/loadtest/README.md），预留并发 × 1 要远小于它。
+          DATABASE_POOL_MAX: "1"
+          # 冻结的实例占着的连接空闲 60 秒后由数据库断开，突发过后连接很快还回来
+          DATABASE_IDLE_SESSION_TIMEOUT_SECONDS: "60"
           BETTER_AUTH_URL: !Ref SiteUrl
           CORS_ORIGIN: !Ref SiteUrl
           GO_GATEWAY_URL: !If
