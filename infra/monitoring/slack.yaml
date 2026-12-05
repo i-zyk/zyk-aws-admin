@@ -1,0 +1,92 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Deliver the existing zyk-aws-admin monitoring alarms to an authorized Slack channel.
+
+Metadata:
+  AWSToolsMetrics:
+    AWSAgentToolkit: aws-cloudformation@3
+
+Parameters:
+  MonitoringStackName:
+    Type: String
+    Default: zyk-aws-admin-monitoring
+    Description: Stack that exports the existing CloudWatch alarm SNS topic
+  SlackWorkspaceId:
+    Type: String
+    AllowedPattern: '^[A-Z0-9]+$'
+    Description: Slack workspace authorized in Amazon Q Developer in chat applications
+  SlackChannelId:
+    Type: String
+    AllowedPattern: '^[A-Z0-9]+$'
+    Description: Slack channel that receives operational alerts
+
+Resources:
+  NotificationPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Lets Amazon Q read CloudWatch alarm details and render notification charts
+        must:
+          - Keep this policy read-only and reuse it as the channel guardrail
+    Properties:
+      Description: Read CloudWatch alarms and metric data for Slack notifications
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: ReadAlarmAndMetricData
+            Effect: Allow
+            Action:
+              - cloudwatch:DescribeAlarmHistory
+              - cloudwatch:DescribeAlarms
+              - cloudwatch:GetMetricData
+              - cloudwatch:GetMetricStatistics
+              - cloudwatch:GetMetricWidgetImage
+              - cloudwatch:ListMetrics
+            Resource: "*"
+            Condition:
+              StringEquals:
+                aws:RequestedRegion: !Ref AWS::Region
+              ArnEqualsIfExists:
+                aws:ChatbotSourceArn: !Sub "arn:${AWS::Partition}:chatbot::${AWS::AccountId}:chat-configuration/slack-channel/${AWS::StackName}"
+
+  NotificationRole:
+    Type: AWS::IAM::Role
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Provides the dedicated Amazon Q channel role for CloudWatch notifications
+        must:
+          - Do not grant write access or access to logs, secrets, or other services
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: chatbot.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEqualsIfExists:
+                aws:SourceAccount: !Ref AWS::AccountId
+      ManagedPolicyArns:
+        - !Ref NotificationPolicy
+
+  SlackAlerts:
+    Type: AWS::Chatbot::SlackChannelConfiguration
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Subscribes the selected Slack channel to the monitoring stack alarm topic
+        must:
+          - Keep the notification guardrail and require user roles for interactive commands
+    Properties:
+      ConfigurationName: !Ref AWS::StackName
+      SlackWorkspaceId: !Ref SlackWorkspaceId
+      SlackChannelId: !Ref SlackChannelId
+      IamRoleArn: !GetAtt NotificationRole.Arn
+      GuardrailPolicies: [!Ref NotificationPolicy]
+      UserRoleRequired: true
+      SnsTopicArns:
+        - Fn::ImportValue: !Sub "${MonitoringStackName}-AlertTopicArn"
+
+Outputs:
+  SlackConfigurationArn:
+    Description: Amazon Q Developer Slack channel configuration
+    Value: !Ref SlackAlerts
