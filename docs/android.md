@@ -59,4 +59,39 @@ pnpm -F native run test
 pnpm -F native exec expo export --platform android --output-dir /tmp/gitspace-android-export
 ```
 
-生产签名、APK/AAB 构建及商店发布仍需单独配置。
+## Android APK 下载发布
+
+使用 EAS 的 `apk-release` 构建配置。它沿用 `izyk.gitspace` 的 EAS 远程签名，
+自动递增 Android `versionCode`，并连接生产 API `https://admin.izyk.online`。
+构建成功后，发布脚本从 EAS 取安装包，核对签名与版本，分段上传到私有 S3，
+用条件写入发布版本文件，从 CloudFront 下载并比对文件，再更新下载页。
+
+首次部署下载资源时，在仓库根目录执行：
+
+```sh
+aws cloudformation deploy --region us-east-2 --profile zyk-iam \
+  --stack-name zyk-aws-admin-android-downloads \
+  --template-file infra/android-release/template.yaml
+```
+
+每次发版时，先用有 Expo 项目权限的账号登录 EAS CLI，然后构建：
+
+```sh
+cd apps/native
+eas build --platform android --profile apk-release --non-interactive
+```
+
+构建完成后复制 EAS Build ID，回到仓库根目录执行：
+
+```sh
+gitspace_build_id="替换成 EAS Build ID"
+AWS_PROFILE=zyk-iam bash infra/android-release/publish.sh "$gitspace_build_id"
+```
+
+发布需要 AWS CLI、`jq`、`curl`、`shasum`、Java 及 Android SDK Build Tools。
+如果 `aapt` 和 `apksigner` 不在 `PATH`，将 `ANDROID_BUILD_TOOLS` 设置为对应的
+`build-tools/<版本>` 目录。可用 `EAS_CLI` 指定 EAS CLI 的完整路径。
+替换签名证书时需核对应用的升级兼容性，并更新发布脚本中记录的公开证书指纹。
+
+CloudFormation 的 `DownloadSiteUrl` 是稳定下载入口。每个 APK 保留独立链接，
+下载页会指向成功发布的最新构建。同一个构建可重试发布。
