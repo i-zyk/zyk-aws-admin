@@ -15,6 +15,12 @@
       "android": {
         "buildType": "apk"
       }
+    },
+    "apk-release": {
+      "extends": "preview",
+      "distribution": "store",
+      "environment": "production",
+      "autoIncrement": true
     }
   }
 }
