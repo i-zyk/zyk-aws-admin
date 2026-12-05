@@ -21,6 +21,12 @@
       "distribution": "store",
       "environment": "production",
       "autoIncrement": true
+    },
+    "store-release": {
+      "extends": "apk-release",
+      "android": {
+        "buildType": "app-bundle"
+      }
     }
   }
 }

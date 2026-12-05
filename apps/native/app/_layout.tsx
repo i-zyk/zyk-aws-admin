@@ -146,8 +146,19 @@ function StackLayout() {
 						<Stack.Protected guard={!!activeSession}>
 							<Stack.Screen name="(drawer)" options={{ headerShown: false }} />
 							<Stack.Screen
+								name="account-deletion"
+								options={{
+									headerBackButtonDisplayMode: "minimal",
+									title: "注销账号",
+								}}
+							/>
+							<Stack.Screen
 								name="modal"
-								options={{ presentation: "card", title: "开发者资料" }}
+								options={{
+									headerBackButtonDisplayMode: "minimal",
+									presentation: "card",
+									title: "开发者资料",
+								}}
 							/>
 						</Stack.Protected>
 						<Stack.Protected guard={!activeSession}>

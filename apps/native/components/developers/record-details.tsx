@@ -120,7 +120,7 @@ export function RecordDetails({ record }: { record: GithubOutputs["byId"] }) {
 			<ProfileSummary profile={record} />
 			<View className="gap-2 rounded-2xl bg-accent/10 p-4">
 				<Text className="font-medium text-accent text-sm">
-					已保存到共享名单
+					已保存到个人名单
 				</Text>
 				<Text className="text-muted text-xs leading-6" selectable>
 					添加人：{record.createdBy?.name ?? "已删除的用户"}

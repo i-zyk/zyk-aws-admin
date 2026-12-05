@@ -4,12 +4,14 @@ import { betterAuth } from "better-auth";
 import { prismaAdapter } from "better-auth/adapters/prisma";
 import { createAuthMiddleware, isAPIError } from "better-auth/api";
 
+import { accountDeletion, DELETE_ACCOUNT_PATH } from "./account-deletion";
 import {
 	CLIENT_IP_HEADER,
 	clientIpFromHeaders,
 	recordLoginFailure,
 	type SecurityEventHandler,
 } from "./security";
+import { SUPPORT_REQUEST_PATH, supportRequest } from "./support-request";
 
 export interface AuthConfig {
 	BETTER_AUTH_SECRET: string;
@@ -17,9 +19,9 @@ export interface AuthConfig {
 	CORS_ORIGIN: string;
 }
 
-/** 注册、登录限流窗口（秒） */
+/** 账号相关操作的限流窗口（秒） */
 export const AUTH_RATE_LIMIT_WINDOW_SECONDS = 60;
-/** 注册、登录每个窗口内同一 IP 允许的请求次数 */
+/** 每种账号操作在同一窗口内允许同一 IP 请求的次数 */
 export const AUTH_RATE_LIMIT_MAX_REQUESTS = 5;
 export interface CreateAuthOptions {
 	desktopOrigins?: readonly string[];
@@ -83,11 +85,19 @@ export function createAuth(
 				}
 			}),
 		},
-		plugins: [expo()],
-		// 开发环境也开启限流（默认只在生产开启）；注册、登录各自按 IP 计数。
+		plugins: [expo(), accountDeletion(database), supportRequest(database)],
+		// 开发环境也开启限流（默认只在生产开启）；注册、登录、注销各自按 IP 计数。
 		// 计数存数据库：Lambda 多个实例、实例重启之间都共享同一份计数
 		rateLimit: {
 			customRules: {
+				[DELETE_ACCOUNT_PATH]: {
+					max: AUTH_RATE_LIMIT_MAX_REQUESTS,
+					window: AUTH_RATE_LIMIT_WINDOW_SECONDS,
+				},
+				[SUPPORT_REQUEST_PATH]: {
+					max: 3,
+					window: AUTH_RATE_LIMIT_WINDOW_SECONDS,
+				},
 				"/sign-in/email": {
 					max: AUTH_RATE_LIMIT_MAX_REQUESTS,
 					window: AUTH_RATE_LIMIT_WINDOW_SECONDS,

@@ -356,7 +356,7 @@ function ListHeader({ state }: { state: ListController }) {
 					把优秀的人，{"\n"}留在身边。
 				</Text>
 				<Text className="text-muted text-sm leading-6">
-					浏览团队共享名单，记录每一位值得关注的开发者。
+					浏览个人名单，记录每一位值得关注的开发者。
 				</Text>
 			</View>
 			<View className="flex-row items-center justify-between rounded-3xl bg-accent px-5 py-5">

@@ -7,6 +7,7 @@ import z from "zod";
 
 import { authClient } from "@/lib/auth-client";
 import { getAuthErrorMessage } from "@/lib/auth-error";
+import { getQueryClient } from "@/utils/trpc";
 
 import { AuthTextField, selectSubmitState } from "./auth-text-field";
 import Loader from "./loader";
@@ -26,6 +27,7 @@ export default function SignUpForm({
 			password: "",
 		},
 		onSubmit: async ({ value }) => {
+			getQueryClient().clear();
 			await authClient.signUp.email(
 				{
 					email: value.email,

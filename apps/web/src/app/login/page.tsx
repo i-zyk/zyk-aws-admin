@@ -1,6 +1,7 @@
 "use client";
 
 import { ArrowUpRight, Check, CodeXml, Users } from "lucide-react";
+import Link from "next/link";
 import { useCallback, useState } from "react";
 
 import { ModeToggle } from "@/components/mode-toggle";
@@ -72,9 +73,18 @@ export default function LoginPage() {
 						<SignUpForm onSwitchToSignIn={handleSwitchToSignIn} />
 					)}
 				</div>
-				<p className="text-center text-muted-foreground text-xs">
-					你的开发者人脉，从一次发现开始。
-				</p>
+				<div className="flex flex-col items-center gap-2 text-muted-foreground text-xs">
+					<p>你的开发者人脉，从一次发现开始。</p>
+					<Link
+						className="underline underline-offset-4"
+						href="/account-deletion"
+					>
+						注销 GitSpace 账号
+					</Link>
+					<Link className="underline underline-offset-4" href="/privacy">
+						隐私政策
+					</Link>
+				</div>
 			</section>
 		</div>
 	);

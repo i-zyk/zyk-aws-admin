@@ -14,6 +14,7 @@ import { useRouter } from "next/navigation";
 import { useCallback } from "react";
 
 import { authClient } from "@/lib/auth-client";
+import { getQueryClient } from "@/utils/trpc";
 
 export default function UserMenu() {
 	const router = useRouter();
@@ -22,6 +23,7 @@ export default function UserMenu() {
 		authClient.signOut({
 			fetchOptions: {
 				onSuccess: () => {
+					getQueryClient().clear();
 					router.push("/login");
 					router.refresh();
 				},
@@ -51,6 +53,15 @@ export default function UserMenu() {
 					<DropdownMenuLabel>我的账户</DropdownMenuLabel>
 					<DropdownMenuSeparator />
 					<DropdownMenuItem>{session.user.email}</DropdownMenuItem>
+					<DropdownMenuItem render={<Link href="/privacy" />}>
+						隐私政策
+					</DropdownMenuItem>
+					<DropdownMenuItem
+						render={<Link href="/account-deletion" />}
+						variant="destructive"
+					>
+						注销账号
+					</DropdownMenuItem>
 					<DropdownMenuItem onClick={handleSignOut} variant="destructive">
 						退出登录
 					</DropdownMenuItem>

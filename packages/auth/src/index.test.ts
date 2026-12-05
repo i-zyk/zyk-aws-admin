@@ -18,9 +18,12 @@ const TEST_CONFIG: AuthConfig = {
 };
 const TEST_PASSWORD = "password-1234";
 const HTTP_OK = 200;
+const HTTP_BAD_REQUEST = 400;
+const HTTP_UNAUTHORIZED = 401;
 const HTTP_TOO_MANY_REQUESTS = 429;
 const USER_ALREADY_EXISTS_CODE_PATTERN = /^USER_ALREADY_EXISTS/;
 const SESSION_TOKEN_COOKIE_PATTERN = /session_token=[^;]+/;
+const DELETE_ACCOUNT_PATH = "/delete-account";
 
 const db = createTestDatabase();
 const auth = createAuth(TEST_CONFIG, db);
@@ -142,6 +145,113 @@ describe("注册", () => {
 		expect(response.status).not.toBe(HTTP_OK);
 		const body = (await response.json()) as { code?: string };
 		expect(body.code).toMatch(USER_ALREADY_EXISTS_CODE_PATTERN);
+	});
+});
+
+describe("注销账号", () => {
+	it("未登录无法注销账号", async () => {
+		const response = await postAuth(DELETE_ACCOUNT_PATH, {
+			body: { password: TEST_PASSWORD, userId: "untrusted-id" },
+			ip: nextIp(),
+		});
+		expect(response.status).toBe(HTTP_UNAUTHORIZED);
+	});
+
+	it.each([{}, { password: "" }, { password: "wrong-password" }])(
+		"拒绝缺少密码或密码不匹配的请求（%j）",
+		async (body) => {
+			const ip = nextIp();
+			const cookie = toCookieHeader(await signUp(ip));
+			const session = await getSession(cookie);
+			const response = await postAuth(DELETE_ACCOUNT_PATH, {
+				body: { ...body, userId: session?.user.id },
+				cookie,
+				ip,
+			});
+			expect(response.status).toBe(HTTP_BAD_REQUEST);
+			await expect(getSession(cookie)).resolves.toMatchObject({ user: {} });
+		}
+	);
+
+	it("删除当前账号、所有会话和个人名单", async () => {
+		const ip = nextIp();
+		const email = nextEmail();
+		const cookie = toCookieHeader(await signUp(ip, email));
+		const otherDeviceCookie = toCookieHeader(await signIn(ip, email));
+		const otherEmail = nextEmail();
+		const otherCookie = toCookieHeader(await signUp(ip, otherEmail));
+		const user = await db.user.findUniqueOrThrow({ where: { email } });
+		const otherUser = await db.user.findUniqueOrThrow({
+			where: { email: otherEmail },
+		});
+		const githubUser = await db.githubUser.create({
+			data: {
+				avatarUrl: "https://example.com/avatar.png",
+				createdById: user.id,
+				githubCreatedAt: new Date(),
+				githubId: 1,
+				githubUpdatedAt: new Date(),
+				htmlUrl: "https://github.com/example",
+				login: "example",
+				remark: "共享备注",
+				syncedAt: new Date(),
+				tags: ["共享标签"],
+			},
+		});
+
+		const crossAccount = await postAuth(DELETE_ACCOUNT_PATH, {
+			body: { password: TEST_PASSWORD, userId: otherUser.id },
+			cookie,
+			ip,
+		});
+		expect(crossAccount.status).toBe(409);
+
+		const response = await postAuth(DELETE_ACCOUNT_PATH, {
+			body: { password: TEST_PASSWORD, userId: user.id },
+			cookie,
+			ip,
+		});
+
+		expect(response.status).toBe(HTTP_OK);
+		expect(response.headers.get("set-cookie")).toContain("Max-Age=0");
+		await expect(db.user.findUnique({ where: { email } })).resolves.toBeNull();
+		await expect(
+			db.account.count({ where: { userId: user.id } })
+		).resolves.toBe(0);
+		await expect(
+			db.session.count({ where: { userId: user.id } })
+		).resolves.toBe(0);
+		await expect(getSession(cookie)).resolves.toBeNull();
+		await expect(getSession(otherDeviceCookie)).resolves.toBeNull();
+		await expect(getSession(otherCookie)).resolves.toMatchObject({
+			user: { id: otherUser.id },
+		});
+		await expect(
+			db.githubUser.findUnique({ where: { id: githubUser.id } })
+		).resolves.toBeNull();
+	});
+});
+
+describe("联系请求", () => {
+	it("无需登录即可提交联系请求，响应只返回编号", async () => {
+		const body = {
+			email: "support-test@example.com",
+			message: "这是用于验证联系页面的测试留言。",
+		};
+		const response = await postAuth("/support-request", { body, ip: nextIp() });
+		expect(response.status).toBe(HTTP_OK);
+		const saved = await db.supportRequest.findFirstOrThrow();
+		await expect(response.json()).resolves.toEqual({ id: saved.id });
+		expect(saved).toMatchObject(body);
+	});
+
+	it("拒绝无效邮箱与过短留言", async () => {
+		const response = await postAuth("/support-request", {
+			body: { email: "invalid", message: "短" },
+			ip: nextIp(),
+		});
+		expect(response.status).toBe(HTTP_BAD_REQUEST);
+		await expect(db.supportRequest.count()).resolves.toBe(0);
 	});
 });
 

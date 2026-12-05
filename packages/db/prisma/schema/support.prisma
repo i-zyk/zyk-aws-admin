@@ -1,0 +1,9 @@
+model SupportRequest {
+  id        String   @id @default(cuid())
+  email     String
+  message   String
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
+  @@map("support_request")
+}

@@ -78,6 +78,7 @@ const createRecord = () =>
 
 beforeEach(async () => {
 	await resetTestDatabase(db);
+	await db.user.create({ data: session.user });
 	vi.resetAllMocks();
 	getUserByLogin.mockResolvedValue(profile);
 });

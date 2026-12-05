@@ -42,7 +42,7 @@ const staleRecord = {
 	bio: "旧简介",
 	blog: null,
 	company: "旧公司",
-	createdById: "adder-user",
+	createdById: session.user.id,
 	email: null,
 	followers: 1,
 	following: 2,

@@ -38,7 +38,7 @@ export type GithubProfileDto = Omit<
 /** 名单记录的接口输出 */
 export type GithubUserRecordDto = GithubProfileDto & {
 	createdAt: string;
-	createdById: string;
+	createdById: string | null;
 	id: number;
 	remark: string | null;
 	syncedAt: string;
