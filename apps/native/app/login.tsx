@@ -5,6 +5,7 @@ import { Text, View } from "react-native";
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { PrivacyPolicyLink } from "@/components/privacy-policy-link";
 import { SignIn } from "@/components/sign-in";
 import { SignUp } from "@/components/sign-up";
 import { ThemeToggle } from "@/components/theme-toggle";
@@ -47,7 +48,7 @@ export default function Login() {
 				</Text>
 				<Text className="text-muted text-sm leading-7">
 					{signingUp
-						? "创建账号，发现开发者、整理标签，与团队共享名单。"
+						? "创建账号，发现开发者并整理你的个人名单。"
 						: "登录后继续探索，管理你的 GitHub 开发者名单。"}
 				</Text>
 			</View>
@@ -58,6 +59,7 @@ export default function Login() {
 			<Text className="mt-auto pt-6 text-center text-muted text-xs leading-6">
 				邮箱密码登录 · 资料来自 GitHub 公开信息
 			</Text>
+			<PrivacyPolicyLink />
 		</KeyboardAwareScrollView>
 	);
 }

@@ -65,6 +65,7 @@ export function AuthForm({ mode }: { mode: "sign-in" | "sign-up" }) {
 		onSubmit: async ({ value, formApi }) => {
 			setRequestError("");
 			try {
+				queryClient.clear();
 				const response = signingUp
 					? await authClient.signUp.email({
 							email: value.email.trim(),
@@ -79,8 +80,6 @@ export function AuthForm({ mode }: { mode: "sign-in" | "sign-up" }) {
 					setRequestError(getAuthErrorMessage(response.error));
 					return;
 				}
-				await queryClient.cancelQueries();
-				queryClient.clear();
 				formApi.reset();
 			} catch {
 				setRequestError("无法连接服务，请检查网络后重试。已输入的内容会保留。");

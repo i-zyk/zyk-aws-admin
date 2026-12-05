@@ -1,3 +1,4 @@
+import { TRPCError } from "@trpc/server";
 import {
 	isRecordNotFoundError,
 	isUniqueConstraintError,
@@ -48,8 +49,7 @@ const alreadySavedError = (cause?: unknown) =>
 export const githubUserRouter = router({
 	/**
 	 * 名单记录详情：只读本地数据库，不请求 GitHub。
-	 * createdById 不建外键（不能给 Better Auth 的 user 表加反向关联），添加人单独查；
-	 * 添加人账号已删除时 createdBy 为 null。
+	 * 只返回当前账号的记录。添加人字段沿用既有 DTO。
 	 */
 	byId: protectedProcedure
 		.input(z.object({ id: githubUserIdSchema }))
@@ -61,21 +61,18 @@ export const githubUserRouter = router({
 				GithubUserRecordDto & { createdBy: { id: string; name: string } | null }
 			> => {
 				const record = await ctx.db.githubUser.findUnique({
-					where: { id: input.id },
+					where: { createdById: ctx.session.user.id, id: input.id },
 				});
 				if (!record) {
 					throw appError("NOT_FOUND", AppCode.RECORD_NOT_FOUND);
 				}
-				const createdBy = await ctx.db.user.findUnique({
-					select: { id: true, name: true },
-					where: { id: record.createdById },
-				});
-				return { ...toRecordDto(record), createdBy };
+				const { id, name } = ctx.session.user;
+				return { ...toRecordDto(record), createdBy: { id, name } };
 			}
 		),
 	/**
 	 * 把 GitHub 用户加入名单：不走缓存重新拉取最新资料，按 githubId 判重后写库。
-	 * 先查后插之间的并发由 githubId 唯一约束兜底（P2002 → CONFLICT）；GitHub 出错时不写库。
+	 * 每个账号单独判重，并发写入由组合唯一约束兜底。
 	 */
 	create: protectedProcedure
 		.input(z.object({ username: githubUsernameSchema }))
@@ -83,20 +80,32 @@ export const githubUserRouter = router({
 			const profile = await ctx.github.getUserByLogin(input.username, {
 				cache: false,
 			});
+			const userId = ctx.session.user.id;
 			const existing = await ctx.db.githubUser.findUnique({
 				select: { id: true },
-				where: { githubId: profile.id },
+				where: {
+					createdById_githubId: { createdById: userId, githubId: profile.id },
+				},
 			});
 			if (existing) {
 				throw alreadySavedError();
 			}
 			try {
-				const record = await ctx.db.githubUser.create({
-					data: {
-						...toGithubUserData(profile),
-						createdById: ctx.session.user.id,
-						syncedAt: new Date(),
-					},
+				const record = await ctx.db.$transaction(async (tx) => {
+					// 与注销串行，防止在删除个人名单后写回已注销账号的记录。
+					const [creator] = await tx.$queryRaw<{ id: string }[]>`
+						SELECT "id" FROM "user" WHERE "id" = ${userId} FOR KEY SHARE
+					`;
+					if (!creator) {
+						throw new TRPCError({ code: "UNAUTHORIZED" });
+					}
+					return tx.githubUser.create({
+						data: {
+							...toGithubUserData(profile),
+							createdById: userId,
+							syncedAt: new Date(),
+						},
+					});
 				});
 				return toRecordDto(record);
 			} catch (error) {
@@ -116,7 +125,7 @@ export const githubUserRouter = router({
 		.input(z.object({ id: githubUserIdSchema }))
 		.mutation(async ({ ctx, input }): Promise<{ id: number }> => {
 			const { count } = await ctx.db.githubUser.deleteMany({
-				where: { id: input.id },
+				where: { createdById: ctx.session.user.id, id: input.id },
 			});
 			if (count === 0) {
 				throw appError("NOT_FOUND", AppCode.RECORD_NOT_FOUND);
@@ -133,7 +142,7 @@ export const githubUserRouter = router({
 		.mutation(async ({ ctx, input }): Promise<{ count: number }> => {
 			const ids = Array.from(new Set(input.ids));
 			const { count } = await ctx.db.githubUser.deleteMany({
-				where: { id: { in: ids } },
+				where: { createdById: ctx.session.user.id, id: { in: ids } },
 			});
 			return { count };
 		}),
@@ -168,6 +177,7 @@ export const githubUserRouter = router({
 						: {},
 					tag ? { tags: { has: tag } } : {},
 				],
+				createdById: ctx.session.user.id,
 			};
 			const skip = (page - 1) * pageSize;
 			if (skip > LIST_MAX_OFFSET) {
@@ -201,7 +211,12 @@ export const githubUserRouter = router({
 				const profile = await ctx.github.getUserByLogin(input.username);
 				const saved = await ctx.db.githubUser.findUnique({
 					select: { id: true },
-					where: { githubId: profile.id },
+					where: {
+						createdById_githubId: {
+							createdById: ctx.session.user.id,
+							githubId: profile.id,
+						},
+					},
 				});
 				return { ...toProfileDto(profile), savedId: saved?.id ?? null };
 			}
@@ -218,7 +233,10 @@ export const githubUserRouter = router({
 			const { items, total } = await ctx.github.searchUsers(input);
 			const savedUsers = await ctx.db.githubUser.findMany({
 				select: { githubId: true, id: true },
-				where: { githubId: { in: items.map((item) => item.id) } },
+				where: {
+					createdById: ctx.session.user.id,
+					githubId: { in: items.map((item) => item.id) },
+				},
 			});
 			const savedIds = new Map(
 				savedUsers.map((user) => [user.githubId, user.id])
@@ -255,9 +273,16 @@ export const githubUserRouter = router({
 				input,
 			}): Promise<GithubUserRecordDto & { syncQueued?: true }> => {
 				if (!(input.background && ctx.enqueueGithubSync)) {
-					return syncGithubUser(ctx, input.id);
+					return syncGithubUser(
+						{ db: ctx.db, github: ctx.github, ownerId: ctx.session.user.id },
+						input.id
+					);
 				}
-				const record = await getGithubSyncRecord(ctx.db, input.id);
+				const record = await getGithubSyncRecord(
+					ctx.db,
+					input.id,
+					ctx.session.user.id
+				);
 				await ctx.enqueueGithubSync({
 					id: record.id,
 					requestedAt: new Date().toISOString(),
@@ -270,7 +295,8 @@ export const githubUserRouter = router({
 	/** 所有用过的标签，去重后按字母顺序排列（Prisma 没有数组展开去重的 API，用原生 SQL） */
 	tags: protectedProcedure.query(async ({ ctx }): Promise<string[]> => {
 		const rows = await ctx.db.$queryRaw<{ tag: string }[]>`
-			SELECT DISTINCT unnest(tags) AS tag FROM github_user ORDER BY tag
+			SELECT DISTINCT unnest(tags) AS tag FROM github_user
+			WHERE "createdById" = ${ctx.session.user.id} ORDER BY tag
 		`;
 		return rows.map((row) => row.tag);
 	}),
@@ -287,7 +313,7 @@ export const githubUserRouter = router({
 			try {
 				const record = await ctx.db.githubUser.update({
 					data: { remark, tags },
-					where: { id },
+					where: { createdById: ctx.session.user.id, id },
 				});
 				return toRecordDto(record);
 			} catch (error) {

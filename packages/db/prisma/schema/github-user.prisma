@@ -1,6 +1,6 @@
 model GithubUser {
   id              Int      @id @default(autoincrement())
-  githubId        Int      @unique                 // GitHub 数字 ID，用来判重和同步
+  githubId        Int                              // GitHub 数字 ID，在每个账号内判重
   login           String                           // GitHub 用户名（可能改名，所以不设唯一）
   name            String?
   avatarUrl       String
@@ -19,7 +19,7 @@ model GithubUser {
   githubUpdatedAt DateTime
   remark          String?  @db.VarChar(500)        // 后台备注
   tags            String[] @default([])            // 后台标签
-  createdById     String                           // 添加人，对应 user.id
+  createdById     String?                          // 名单所属账号，历史未分配记录可为空
   syncedAt        DateTime                         // 最后一次从 GitHub 同步的时间
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
@@ -27,5 +27,6 @@ model GithubUser {
   @@index([login])
   @@index([tags], type: Gin)
   @@index([createdAt])
+  @@unique([createdById, githubId])
   @@map("github_user")
 }

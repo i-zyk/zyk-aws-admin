@@ -169,7 +169,7 @@ export function DeveloperSearch() {
 							下一位，值得关注的人。
 						</Text>
 						<Text className="text-muted text-sm leading-6">
-							搜索 GitHub 公开用户，查看资料并加入共享名单。
+							搜索 GitHub 公开用户，查看资料并加入个人名单。
 						</Text>
 					</View>
 					<SearchField

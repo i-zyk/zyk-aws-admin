@@ -78,7 +78,7 @@ const createRecord = () =>
 		data: {
 			...githubFields,
 			createdAt: new Date("2026-10-01T08:00:00Z"),
-			createdById: "adder-user",
+			createdById: session.user.id,
 			remark: "原备注",
 			syncedAt: new Date("2026-10-15T09:30:00Z"),
 			tags: ["原标签"],

@@ -23,7 +23,12 @@ const navigation = [
 
 export default function AppShell({ children }: { children: ReactNode }) {
 	const pathname = usePathname();
-	if (pathname === "/login") {
+	if (
+		pathname === "/login" ||
+		pathname === "/account-deletion" ||
+		pathname === "/privacy" ||
+		pathname === "/support"
+	) {
 		return <main id="main-content">{children}</main>;
 	}
 	const discovering = pathname.startsWith("/github-users/new");

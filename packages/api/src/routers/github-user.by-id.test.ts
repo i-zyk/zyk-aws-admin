@@ -29,14 +29,14 @@ const session: NonNullable<Context["session"]> = {
 		id: "test-session",
 		token: "test-token",
 		updatedAt: now,
-		userId: "viewer-user",
+		userId: ADDER_ID,
 	},
 	user: {
 		createdAt: now,
 		email: "by-id-test@example.com",
 		emailVerified: false,
-		id: "viewer-user",
-		name: "查看人",
+		id: ADDER_ID,
+		name: ADDER_NAME,
 		updatedAt: now,
 	},
 };
@@ -174,28 +174,22 @@ describe("githubUser.byId", () => {
 		});
 	});
 
-	it("添加人账号已不存在时 createdBy 为 null，其余字段照常返回", async () => {
+	it("旧的无归属记录不会显示在个人名单中", async () => {
 		const record = await db.githubUser.create({
-			data: { ...fullRecord, createdById: "deleted-user" },
+			data: { ...fullRecord, createdById: null },
 		});
-		await expect(caller.byId({ id: record.id })).resolves.toMatchObject({
-			createdBy: null,
-			createdById: "deleted-user",
-			id: record.id,
-			login: fullRecord.login,
+		await expect(caller.byId({ id: record.id })).rejects.toMatchObject({
+			code: "NOT_FOUND",
 		});
 	});
 
-	it("添加人账号被删除后再查询，createdBy 变为 null", async () => {
+	it("不能按 ID 查看其他账号的记录", async () => {
 		await createAdder();
-		const record = await db.githubUser.create({ data: fullRecord });
-		await expect(caller.byId({ id: record.id })).resolves.toMatchObject({
-			createdBy: { id: ADDER_ID, name: ADDER_NAME },
+		const record = await db.githubUser.create({
+			data: { ...fullRecord, createdById: "another-account" },
 		});
-
-		await db.user.delete({ where: { id: ADDER_ID } });
-		await expect(caller.byId({ id: record.id })).resolves.toMatchObject({
-			createdBy: null,
+		await expect(caller.byId({ id: record.id })).rejects.toMatchObject({
+			code: "NOT_FOUND",
 		});
 	});
 

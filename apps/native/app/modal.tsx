@@ -68,7 +68,7 @@ function Preview({ username }: { username: string }) {
 			onSuccess: async (record) => {
 				await refreshGithubUsers();
 				router.replace({ params: { id: record.id }, pathname: "/modal" });
-				toast.show({ label: "已加入共享名单", variant: "success" });
+				toast.show({ label: "已加入个人名单", variant: "success" });
 			},
 		})
 	);
@@ -115,7 +115,7 @@ function Preview({ username }: { username: string }) {
 				</Button>
 			) : (
 				<Button isDisabled={create.isPending || query.isFetching} onPress={add}>
-					{create.isPending ? "正在加入名单…" : "加入共享名单"}
+					{create.isPending ? "正在加入名单…" : "加入个人名单"}
 				</Button>
 			)}
 			{create.error ? (

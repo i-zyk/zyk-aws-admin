@@ -64,6 +64,7 @@ const SYNCED_AT_TOLERANCE_MS = 5000;
 
 beforeEach(async () => {
 	await resetTestDatabase(db);
+	await db.user.create({ data: session.user });
 	vi.resetAllMocks();
 	getUserByLogin.mockResolvedValue(profile);
 });
@@ -73,6 +74,73 @@ afterAll(async () => {
 });
 
 describe("githubUser.create", () => {
+	it("各账号可保存相同开发者，名单、标签和写入完全隔离", async () => {
+		const otherUser = await db.user.create({
+			data: {
+				email: "another-owner@example.com",
+				id: "another-owner",
+				name: "另一位用户",
+			},
+		});
+		const other = githubUserRouter.createCaller({
+			db,
+			github,
+			session: {
+				session: { ...session.session, userId: otherUser.id },
+				user: otherUser,
+			},
+		});
+		const first = await caller.create({ username: "torvalds" });
+		await caller.update({
+			id: first.id,
+			remark: "私人备注",
+			tags: ["私有标签"],
+		});
+
+		await expect(other.list({})).resolves.toMatchObject({
+			items: [],
+			total: 0,
+		});
+		await expect(other.tags()).resolves.toEqual([]);
+		await expect(other.lookup({ username: "torvalds" })).resolves.toMatchObject(
+			{
+				savedId: null,
+			}
+		);
+		await expect(other.byId({ id: first.id })).rejects.toMatchObject({
+			code: "NOT_FOUND",
+		});
+		await expect(
+			other.update({ id: first.id, remark: "修改" })
+		).rejects.toMatchObject({ code: "NOT_FOUND" });
+		await expect(other.sync({ id: first.id })).rejects.toMatchObject({
+			code: "NOT_FOUND",
+		});
+		await expect(other.delete({ id: first.id })).rejects.toMatchObject({
+			code: "NOT_FOUND",
+		});
+		await expect(other.deleteMany({ ids: [first.id] })).resolves.toEqual({
+			count: 0,
+		});
+
+		const second = await other.create({ username: "torvalds" });
+		expect(second.id).not.toBe(first.id);
+		await expect(other.list({})).resolves.toMatchObject({
+			items: [{ id: second.id, remark: null, tags: [] }],
+			total: 1,
+		});
+	});
+
+	it("创建记录时拒绝已注销账号的旧会话", async () => {
+		await db.user.delete({ where: { id: session.user.id } });
+		await expect(caller.create({ username: "torvalds" })).rejects.toMatchObject(
+			{
+				code: "UNAUTHORIZED",
+			}
+		);
+		await expect(db.githubUser.count()).resolves.toBe(0);
+	});
+
 	it("未登录时拒绝请求，不调用 GitHub", async () => {
 		const anonymous = githubUserRouter.createCaller({
 			db,
@@ -104,7 +172,12 @@ describe("githubUser.create", () => {
 		expect(getUserByLogin).toHaveBeenCalledWith("torvalds", { cache: false });
 
 		const record = await db.githubUser.findUniqueOrThrow({
-			where: { githubId: profile.id },
+			where: {
+				createdById_githubId: {
+					createdById: session.user.id,
+					githubId: profile.id,
+				},
+			},
 		});
 		expect(record).toMatchObject({
 			avatarUrl: profile.avatar_url,
@@ -196,7 +269,7 @@ describe("githubUser.create", () => {
 			await db.githubUser.create({
 				data: {
 					avatarUrl: profile.avatar_url,
-					createdById: "other-user",
+					createdById: session.user.id,
 					githubCreatedAt: now,
 					githubId: profile.id,
 					githubUpdatedAt: now,
@@ -223,7 +296,7 @@ describe("githubUser.create", () => {
 			.create({
 				data: {
 					avatarUrl: profile.avatar_url,
-					createdById: "other-user",
+					createdById: session.user.id,
 					githubCreatedAt: now,
 					githubId: profile.id,
 					githubUpdatedAt: now,

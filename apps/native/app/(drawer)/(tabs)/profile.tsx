@@ -1,10 +1,12 @@
 import { Ionicons } from "@expo/vector-icons";
 import { useQuery } from "@tanstack/react-query";
+import { Link } from "expo-router";
 import { Button, Card, useThemeColor } from "heroui-native";
 import { useCallback, useState } from "react";
 import { Alert, ScrollView, Text, View } from "react-native";
 
 import { QueryProblem } from "@/components/developers/data-state";
+import { PrivacyPolicyLink } from "@/components/privacy-policy-link";
 import { useAppTheme } from "@/contexts/app-theme-context";
 import { authClient } from "@/lib/auth-client";
 import { getAuthErrorMessage } from "@/lib/auth-error";
@@ -13,7 +15,7 @@ import { queryClient, trpc } from "@/utils/trpc";
 function about() {
 	Alert.alert(
 		"关于 GitSpace",
-		"GitHub 开发者管理工作台。名单由已登录用户共享，备注和标签保存在数据库中。GitHub 资料由服务端获取，点击同步可更新资料。"
+		"GitHub 开发者管理工作台。登录即可查看自己的名单、备注和标签。点击同步可更新 GitHub 公开资料。"
 	);
 }
 
@@ -74,7 +76,7 @@ export default function Profile() {
 						<Text className="font-bold text-3xl text-foreground">
 							{users.data?.total ?? "—"}
 						</Text>
-						<Text className="text-muted text-xs">共享名单中的开发者</Text>
+						<Text className="text-muted text-xs">名单中的开发者</Text>
 					</View>
 					<View className="flex-1 items-center gap-2 border-border border-l">
 						<Text className="font-bold text-3xl text-foreground">
@@ -136,6 +138,12 @@ export default function Profile() {
 			<Button isDisabled={signingOut} onPress={signOut} variant="danger-soft">
 				{signingOut ? "正在退出…" : "退出登录"}
 			</Button>
+			<Link asChild href="/account-deletion">
+				<Button isDisabled={signingOut} variant="danger-soft">
+					注销账号
+				</Button>
+			</Link>
+			<PrivacyPolicyLink />
 			<Text className="text-center text-muted text-xs">
 				GitSpace · 连接优秀开发者
 			</Text>

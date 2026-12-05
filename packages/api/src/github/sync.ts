@@ -14,8 +14,14 @@ export const githubSyncJobSchema = z.object({
 
 export type GithubSyncJob = z.infer<typeof githubSyncJobSchema>;
 
-export async function getGithubSyncRecord(db: Database, id: number) {
-	const record = await db.githubUser.findUnique({ where: { id } });
+export async function getGithubSyncRecord(
+	db: Database,
+	id: number,
+	ownerId?: string
+) {
+	const record = await db.githubUser.findUnique({
+		where: { createdById: ownerId, id },
+	});
 	if (!record) {
 		throw appError("NOT_FOUND", AppCode.RECORD_NOT_FOUND);
 	}
@@ -24,11 +30,15 @@ export async function getGithubSyncRecord(db: Database, id: number) {
 
 /** 已在任务提交后完成同步的资料可以直接复用，包括 SQS 重投的任务。 */
 export async function syncGithubUser(
-	{ db, github }: { db: Database; github: GithubClient },
+	{
+		db,
+		github,
+		ownerId,
+	}: { db: Database; github: GithubClient; ownerId?: string },
 	id: number,
 	requestedAt?: Date
 ) {
-	const record = await getGithubSyncRecord(db, id);
+	const record = await getGithubSyncRecord(db, id, ownerId);
 	if (requestedAt && record.syncedAt >= requestedAt) {
 		return toRecordDto(record);
 	}
@@ -53,6 +63,7 @@ export async function syncGithubUser(
 				),
 			},
 			where: {
+				createdById: record.createdById,
 				id,
 				// 将检查和写入合为一次操作，避免并发任务覆盖更新过的资料。
 				syncedAt: record.syncedAt,
@@ -63,6 +74,6 @@ export async function syncGithubUser(
 		if (!isRecordNotFoundError(error)) {
 			throw error;
 		}
-		return toRecordDto(await getGithubSyncRecord(db, id));
+		return toRecordDto(await getGithubSyncRecord(db, id, ownerId));
 	}
 }

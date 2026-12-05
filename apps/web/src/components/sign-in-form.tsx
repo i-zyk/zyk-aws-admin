@@ -7,14 +7,17 @@ import z from "zod";
 
 import { authClient } from "@/lib/auth-client";
 import { getAuthErrorMessage } from "@/lib/auth-error";
+import { getQueryClient } from "@/utils/trpc";
 
 import { AuthTextField, selectSubmitState } from "./auth-text-field";
 import Loader from "./loader";
 
 export default function SignInForm({
+	forAccountDeletion = false,
 	onSwitchToSignUp,
 }: {
-	onSwitchToSignUp: () => void;
+	forAccountDeletion?: boolean;
+	onSwitchToSignUp?: () => void;
 }) {
 	const router = useRouter();
 	const { isPending } = authClient.useSession();
@@ -25,6 +28,7 @@ export default function SignInForm({
 			password: "",
 		},
 		onSubmit: async ({ value }) => {
+			getQueryClient().clear();
 			await authClient.signIn.email(
 				{
 					email: value.email,
@@ -35,7 +39,9 @@ export default function SignInForm({
 						toast.error(getAuthErrorMessage(error.error));
 					},
 					onSuccess: () => {
-						router.push("/github-users");
+						if (!forAccountDeletion) {
+							router.push("/github-users");
+						}
 						toast.success("登录成功");
 					},
 				}
@@ -64,10 +70,14 @@ export default function SignInForm({
 
 	return (
 		<div className="mx-auto w-full max-w-sm">
-			<h1 className="font-semibold text-3xl tracking-tight">欢迎回来</h1>
-			<p className="mt-3 mb-8 text-muted-foreground text-sm">
-				登录 GitSpace，继续探索你的开发者网络。
-			</p>
+			{forAccountDeletion ? null : (
+				<>
+					<h1 className="font-semibold text-3xl tracking-tight">欢迎回来</h1>
+					<p className="mt-3 mb-8 text-muted-foreground text-sm">
+						登录 GitSpace，继续探索你的开发者网络。
+					</p>
+				</>
+			)}
 
 			<form className="flex flex-col gap-5" onSubmit={handleSubmit}>
 				<div>
@@ -115,11 +125,13 @@ export default function SignInForm({
 				</form.Subscribe>
 			</form>
 
-			<div className="mt-4 text-center">
-				<Button onClick={onSwitchToSignUp} variant="link">
-					没有账号？去注册
-				</Button>
-			</div>
+			{onSwitchToSignUp ? (
+				<div className="mt-4 text-center">
+					<Button onClick={onSwitchToSignUp} variant="link">
+						没有账号？去注册
+					</Button>
+				</div>
+			) : null}
 		</div>
 	);
 }
