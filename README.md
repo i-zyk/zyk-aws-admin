@@ -60,7 +60,7 @@ zyk-aws-admin/
 
 ## 架构与数据流
 
-![GitSpace 项目全流程漫画图，展示业务主链、异步同步、PR 预览、巡检与安全、生产灰度和移动端分发](docs/gitspace-workflow-comic.png)
+![GitSpace 项目全流程漫画图，标出公网入口的 Cloudflare WAF 与 Go 网关内网 ALB 的 AWS WAF](docs/gitspace-workflow-comic-waf.png)
 
 ```mermaid
 flowchart LR
@@ -70,7 +70,7 @@ flowchart LR
     Api --> Bff["Hono API Lambda"]
     Bff -->|"Better Auth / tRPC + Prisma"| AppDb[("RDS PostgreSQL · 应用库")]
     Bff -->|"搜索和资料查询"| GitHub["GitHub API"]
-    Bff -->|"Go 网关记录读写"| Alb["内网 ALB"]
+    Bff -->|"Go 网关记录读写"| Alb["内网 ALB · AWS WAF"]
     Alb --> Go["ECS Fargate · Go / Gin"]
     Go -->|"pgx + SQL"| GoDb[("RDS PostgreSQL · Go 独立库")]
     Bff -->|"提交后台同步"| Queue["SQS 同步队列"]
