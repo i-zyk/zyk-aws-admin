@@ -1,47 +1,107 @@
 # zyk-aws-admin
 
-This project was created with [Better-T-Stack](https://github.com/AmanVarshney01/create-better-t-stack), a modern TypeScript stack that combines Next.js, Hono, TRPC, and more.
+GitSpace 是一套面向个人的 GitHub 开发者资料管理工具，提供 Web、Android、iOS 和原生鸿蒙客户端。仓库使用 [Better-T-Stack](https://github.com/AmanVarshney01/create-better-t-stack) 创建，通过 pnpm workspace 和 Turborepo 管理应用、共享包和构建任务。
 
-## Features
+[本地开发](#本地开发) · [架构与数据流](#架构与数据流) · [部署](#部署) · [移动端发布与下载](#移动端发布与下载)
 
-- **TypeScript** - For type safety and improved developer experience
-- **Next.js** - Full-stack React framework
-- **React Native** - Build mobile apps using React
-- **Expo** - Tools for React Native development
-- **TailwindCSS** - Utility-first CSS for rapid UI development
-- **Shared UI package** - shadcn/ui primitives live in `packages/ui`
-- **Hono** - Lightweight, performant server framework
-- **tRPC** - End-to-end type-safe APIs
-- **Node.js** - Runtime environment
-- **Prisma** - TypeScript-first ORM
-- **PostgreSQL** - Database engine
-- **Authentication** - Better-Auth
-- **Turborepo** - Optimized monorepo build system
-- **Biome** - Linting and formatting
+## 功能与入口
 
-## 功能：GitHub 用户管理后台
+| 功能 | 当前实现 |
+| --- | --- |
+| 注册和登录 | 使用邮箱和密码，Web 与移动端复用 Better Auth 账号体系。 |
+| 发现开发者 | `/github-users/new` 支持按关键词搜索 GitHub 个人用户、预览公开资料并加入个人名单。GitHub API 由服务端统一调用。 |
+| 管理名单 | Web 的 `/github-users` 和 `/github-users/[id]` 提供名单与详情。Web 和 Expo 应用支持搜索、标签筛选、排序、分页、编辑备注、同步资料、单条及批量删除。原生鸿蒙支持搜索、收藏、编辑、同步和单条删除。 |
+| 数据隔离 | `githubUser.*` 要求登录。每个账号只能读写自己添加的记录，同一开发者可分别保存在不同账号下。迁移前缺少归属的历史记录对普通用户隐藏。 |
+| 注销账号 | 移动端和网页 `/account-deletion` 支持验证当前密码后永久删除账号、个人名单和登录凭据，并使所有设备的会话失效。 |
+| 隐私与联系 | `/privacy` 公开展示隐私政策，`/support` 接收邮箱和留言。两页均提供「返回首页」。 |
+| App 下载 | 登录页及工作空间均可打开 `/download`。Android 指向现有 APK 下载入口，iOS 和鸿蒙在配置商店链接前显示「尚未发布」。 |
 
-需求见 [docs/需求.md](docs/需求.md)（PRD v0.3），拆分后的规格和进度见 [specs/README.md](specs/README.md)。登录后访问 web 的 `/github-users`（`/` 和 `/dashboard` 会跳转过去），未登录跳转 `/login`。
+Web 首页 `/` 和 `/dashboard` 会跳转到 `/github-users`，未登录时进入 `/login`。原始需求和规格见 [PRD](docs/需求.md) 与 [功能规格](specs/README.md)。
 
-- **注册与登录**：邮箱 + 密码，开放注册，注册和登录接口按 IP 限流（见下节）。
-- **搜索并加入**（`/github-users/new`）：按关键字模糊搜索 GitHub 用户（固定只搜个人用户），选中后查看公开资料，确认后存进数据库；同一用户名不能重复加入。
-- **名单列表**（`/github-users`）：按用户名、姓名、公司、备注搜索，按标签筛选、排序、分页；可多选后批量删除（每次最多 100 条）。
-- **详情**（`/github-users/[id]`）：查看保存的资料，修改备注和标签，从 GitHub 重新同步最新资料，删除记录（物理删除）。
-- **接口**：全部在 tRPC 的 `githubUser.*` 下（`packages/api/src/routers/github-user.ts`），都需要登录；GitHub API 只在服务端调用。
-- 移动端 `apps/native` 本期不接入；生产部署见下文「部署」。
+联系表单调用 `/api/auth/support-request`，把请求编号、回复邮箱、留言和提交时间保存到 PostgreSQL 的 `support_request` 表。运营人员通过数据库查看，并用留言里的邮箱回复。最新请求的查询语句见 [商店送审材料](docs/store-release/README.md#联系请求处理)。
 
-## 开放注册的风险
+## 技术栈与项目结构
 
-开放注册：任何注册用户都能修改和删除全部数据并消耗共用的 GitHub 额度，本期用注册限流降低滥用。
+| 层级 | 技术与职责 |
+| --- | --- |
+| Web | Next.js 16 App Router、React 19、Tailwind CSS 4、shadcn/ui，使用 OpenNext 部署到 Cloudflare Workers。 |
+| Android 和 iOS | Expo 58、React Native 0.88、Expo Router、HeroUI Native、Uniwind，会话存入 SecureStore。 |
+| 鸿蒙 | ArkTS、ArkUI、网络服务和 Asset Store，使用 DevEco Studio 或华为命令行工具构建。 |
+| 主业务 API | TypeScript、Hono 4、Node.js、tRPC 11、Better Auth、Zod，客户端使用 TanStack Query 管理业务请求。 |
+| 应用数据 | PostgreSQL、Prisma 7、`@prisma/adapter-pg`，覆盖账号、会话、开发者名单和联系请求。 |
+| Go 网关 | Go、Gin、pgx 连接池和 SQL，提供独立的记录读写及健康检查接口，由 ECS Fargate 运行。 |
+| 发布与运维 | GitHub Actions、CodeBuild、Docker、ECR、CDK、SAM、CodeDeploy、CloudWatch、SNS 和 WAF。 |
+| 仓库工具 | pnpm workspace、Turborepo、Varlock、Biome、Ultracite、Vitest。 |
 
-- 任何人都可以用邮箱和密码注册，注册后即为管理员，所有用户权限相同，没有多角色区分。
-- 注册（`/sign-up/email`）和登录（`/sign-in/email`）接口按 IP 限流：各自 60 秒内最多 5 次，第 6 次返回 `429`；开发环境同样生效。
+```text
+zyk-aws-admin/
+├── apps/
+│   ├── web/          # Next.js 网站及 Cloudflare Worker 代理，本地端口 3001
+│   ├── native/       # Expo Android 和 iOS 应用
+│   ├── harmony/      # ArkTS 和 ArkUI 原生鸿蒙应用
+│   ├── server/       # Hono API、Lambda 入口、数据库迁移和异步同步，本地端口 3000
+│   ├── go-gateway/   # Go 网关、Docker 镜像和 SQL 迁移，本地端口 8080
+│   └── fumadocs/     # Fumadocs 文档站，本地端口 4000
+├── packages/
+│   ├── api/          # tRPC 路由、业务逻辑、GitHub 和 Go 网关客户端
+│   ├── auth/         # Better Auth、账号注销、联系表单和登录防护
+│   ├── db/           # Prisma 模型、迁移、数据库连接和测试工具
+│   ├── ui/           # Web 共享组件和主题样式
+│   └── config/       # 共享 TypeScript 配置
+├── infra/
+│   ├── base/、api/、ci/                       # 基础设施、生产应用栈及部署权限
+│   ├── cdk/、go-gateway/、preview/             # ECS 网关、镜像发布和 PR 预览
+│   ├── monitoring/、dashboard/、security/      # 巡检告警、运维看板和黑名单
+│   └── waf/、cloudflare/、android-release/、loadtest/ # 防护、APK 分发和压测
+├── .github/workflows/                         # 检查、部署、预览与资源回收
+├── docs/                                      # 需求、发布与运维说明
+└── specs/                                     # 按功能拆分的需求、设计和任务
+```
+
+## 架构与数据流
+
+![GitSpace 项目全流程漫画图，展示业务主链、异步同步、PR 预览、巡检与安全、生产灰度和移动端分发](docs/gitspace-workflow-comic.png)
+
+```mermaid
+flowchart LR
+    Clients["Web、Android、iOS、鸿蒙"] --> Edge["Cloudflare WAF 和 Worker"]
+    Edge --> Web["OpenNext / Next.js 页面"]
+    Edge -->|"认证和 tRPC 请求 · SigV4"| Api["API Gateway HTTP API"]
+    Api --> Bff["Hono API Lambda"]
+    Bff -->|"Better Auth / tRPC + Prisma"| AppDb[("RDS PostgreSQL · 应用库")]
+    Bff -->|"搜索和资料查询"| GitHub["GitHub API"]
+    Bff -->|"Go 网关记录读写"| Alb["内网 ALB"]
+    Alb --> Go["ECS Fargate · Go / Gin"]
+    Go -->|"pgx + SQL"| GoDb[("RDS PostgreSQL · Go 独立库")]
+    Bff -->|"提交后台同步"| Queue["SQS 同步队列"]
+    Queue --> Sync["处理 Lambda"]
+    Sync --> GitHub
+    Sync --> AppDb
+    Queue -->|"达到重试上限"| Dlq["死信队列 DLQ"]
+```
+
+- **业务与数据职责**。本地 Node 服务和生产 Lambda 共用 Hono 的 `apps/server/src/app.ts`，由 `create-services.ts` 组装共享包。主业务通过 Prisma 访问应用库。Go 网关由已登录的 `goGateway.*` 接口调用，通过内网 ALB 访问 Fargate，使用同一 RDS 实例上的独立数据库。Go 端提供 `/health`、`/ready`、`POST /records` 和 `GET /records/:id`。
+- **客户端会话**。生产 Web、Android、iOS 和鸿蒙走同一个公网入口。Web 使用浏览器 Cookie，Expo 使用 Better Auth 的 Expo 插件和 SecureStore，鸿蒙使用 Asset Store 保存会话凭据。GitHub Token 只由服务端读取。
+- **生产与预览**。生产走 API Gateway HTTP API 和已有域名。预览使用独立 REST API 和 Lambda，通过 `X-Preview-Id` 把请求送到对应的 PR 资源，详见下文「PR 预览与回收」。
+
+TypeScript 客户端可通过共享的 tRPC 路由类型获得编译期校验，鸿蒙则通过 HTTP 调用同一套接口，并在 ArkTS 中维护对应的数据模型。改动接口字段时需要同步核对鸿蒙模型。Go 网关可独立构建、部署和回退，生产与各预览库仍共用 RDS 实例的连接和容量预算。后台同步入队后即可响应，资料更新时间取决于队列处理进度。
+
+## 注册与登录防护
+
+- 应用开放邮箱注册。账号按个人名单隔离，GitHub 查询仍使用共享的服务端额度。
+- 注册、登录和注销接口按 IP 分别限流，各自每 60 秒最多 5 次。联系表单每 60 秒最多 3 次。超限时返回 `429`，本地开发同样启用限流。
 - 限流计数存在数据库的 `rateLimit` 表里，服务重启不清空，多个 Lambda 实例共享。
 - 客户端 IP 优先取 `x-client-ip` 请求头（生产环境由 Cloudflare Worker 用 `CF-Connecting-IP` 写入并覆盖客户端自带的值），没有时取 `x-forwarded-for`。本地开发直连后端时客户端可以自己伪造这两个请求头，限流只在生产链路上可靠。
 
 ## 部署
 
-PR 涉及应用代码、共享依赖或工作流时，会构建完整预览并验证登录和记录读写。仅修改根 README 或 `docs/` 下的 Markdown 时，只做差异检查。生产 Go 网关专用配置走轻量校验，部署前按 [生产 Go 网关说明](docs/go-gateway-production.md) 核对线上差异。PR 关闭后，GitHub Actions 在后台回收已创建的预览资源，结果可在对应的 `cleanup` 任务中查看。
+### PR 预览与回收
+
+1. 仓库内符合工作流条件的 PR 打开、重新打开或更新时，GitHub Actions 判断是否构建预览。仅改根 README 或 `docs/` 下 Markdown 时，预览工作流只做差异检查。仅改生产 Go 网关专用配置时走轻量校验。独立的 [PR 检查工作流](.github/workflows/pr-check.yml) 仍会运行。
+2. Jira 可在工单进入「审查中」后，按工单填写的 GitHub PR 编号给对应 PR 加 `jira-preview` 标签。加标签会请求完整预览。Jira 自动化规则在 Jira 中管理，仓库实现的是接收标签事件的 [预览工作流](.github/workflows/preview-build.yml)。
+3. GitHub Actions 把 PR 源码归档到 S3，由 CodeBuild 打包 Lambda 和 Cloudflare Worker，构建 `linux/arm64` Go 镜像并推送到 ECR。发布阶段使用 CDK 生成的 CloudFormation 模板和已验证的构建产物。
+4. 每个 PR 有独立的 Worker、REST API、API Lambda、Go ECS 服务和数据库凭据。应用库与 Go 库各自独立，复用 RDS 实例。Go 服务复用开发 ECS 集群和内网 ALB，通过目标组隔离。Worker 和 Lambda 分别向预览 API 与 ALB 写入 `X-Preview-Id: pr-<编号>`，让两层按同一个 PR 编号路由。
+5. 在 PR 检查详情中查看预览发布任务。预览地址格式为 `https://pr-<编号>.preview.izyk.online`。流水线会验证登录及记录读写。PR 关闭或合并后，`cleanup` 任务回收已创建的 Worker、AWS 预览栈、数据库和凭据，结果可在对应工作流中查看。
 
 - **开发 Go 网关**由 `infra/cdk/dev-app.ts` 管理，提供 PR 预览共用的 ECS 集群和内部 ALB 监听器。在仓库根目录开始执行以下命令，可以对照现有开发栈：
 
@@ -64,6 +124,8 @@ PR 涉及应用代码、共享依赖或工作流时，会构建完整预览并�
 
 ![GitSpace 部署流程，从基础设施准备、数据库初始化到自动发布和上线验证](docs/deployment-workflow.png)
 
+### 生产环境与运维
+
 - **前端**：`apps/web` 用 OpenNext 打包成 Cloudflare Worker，推送到 main 时由 `.github/workflows/deploy-web.yml` 发布到 `admin.izyk.online`。
 - **后端**：`apps/server` 部署到 AWS Lambda（API Gateway HTTP API，IAM 鉴权），用 AWS SAM 管理；浏览器只访问 `admin.izyk.online`，由 Cloudflare Worker 签名后转发过去（见下文「Worker 转发」）。
   - Lambda 入口是 `src/lambda.ts`，本地 Node 入口是 `src/index.ts`，两者共用 `src/app.ts`。
@@ -81,7 +143,7 @@ PR 涉及应用代码、共享依赖或工作流时，会构建完整预览并�
   sam deploy
   ```
 
-  数据库开了删除保护，删栈时会留快照；删栈前要先清空代码包桶。账户是 AWS 免费计划：只能用免费套餐机型（跳板机用 `t4g.micro`），费用从免费额度里扣，额度用完或到期后需要升级到付费计划。免费计划只能建 express 配置的 Aurora（不在 VPC 里），所以数据库先用 RDS，升级后可换回 Aurora Serverless v2。
+  当前基础栈使用 RDS PostgreSQL，开启删除保护并配置删除时保留快照。删除栈前需先处理数据库的删除保护和代码包桶中的对象。
 - **登录跳板机**：跳板机不对公网开放任何端口，SSH 经 EC2 Instance Connect Endpoint（输出 `InstanceConnectEndpointId`）走 AWS API 的 HTTPS 隧道，不需要放行本机 IP，开着代理也能用。`~/.ssh/config` 里加：
 
   ```
@@ -99,7 +161,7 @@ PR 涉及应用代码、共享依赖或工作流时，会构建完整预览并�
   3. 把 `DATABASE_URL`（`zyk_app`，带 `sslmode=verify-full`）和 `GITHUB_TOKEN` 写进应用密钥 `zyk-aws-admin-base/app`，保留 `BETTER_AUTH_SECRET`：先读出当前值，用 `jq` 只改这两个字段，再 `put-secret-value`。不要改模板里这个密钥的 `GenerateSecretString`，改了会重新生成整个密钥，把这两个字段清空。
 
   CloudShell 闲置一段时间会重置，文件和变量都会丢，要一口气做完。`read -s` 输入密码或 token 的那一行要单独粘贴，否则它会把下一行命令当成输入读走。CloudShell 的 psql 16 对 PostgreSQL 18 执行 `\l` 会报错，可以改查 `pg_database`。
-- **应用栈**（`infra/api/template.yaml`，栈名 `zyk-aws-admin-api`）：后端 Lambda（Node 24、arm64、1024 MB、并发上限 10）放在应用私有子网，前面是 HTTP API，只接受 SigV4 签名的请求（`AWS_IAM` 鉴权，没签名返回 403），限速每秒 20 个、突发 50。推送到 main 时由 `.github/workflows/deploy-server.yml` 部署（见下文「后端 CI」）；第一次部署或排查问题时在本地部署（先部署 CI 栈，应用栈要引用它的权限边界）：
+- **应用栈**（`infra/api/template.yaml`，栈名 `zyk-aws-admin-api`）：后端 Lambda（Node 24、arm64、1024 MB、并发上限 10）放在应用私有子网，前面是 HTTP API，只接受 SigV4 签名的请求（`AWS_IAM` 鉴权，没签名返回 403），限速每秒 20 个、突发 50。推送到 main 时由 `.github/workflows/deploy-server.yml` 部署（见下文「后端 CI」）。手动更新已有应用栈时，先确认 CI 栈的权限边界和 CodeDeploy 角色已部署，再从仓库根目录执行：
 
   ```bash
   pnpm run db:generate
@@ -108,10 +170,18 @@ PR 涉及应用代码、共享依赖或工作流时，会构建完整预览并�
   pnpm -F server run build:sync-worker
   cd infra/api
   sam validate --lint
-  sam deploy --parameter-overrides MigrationsHash=$(git rev-parse HEAD:packages/db/prisma/migrations)
+  API_ID=$(aws cloudformation describe-stack-resource \
+    --stack-name zyk-aws-admin-api --logical-resource-id HttpApi \
+    --profile zyk-iam --region us-east-2 \
+    --query 'StackResourceDetail.PhysicalResourceId' --output text)
+  sam deploy --parameter-overrides \
+    "MigrationsHash=$(git rev-parse HEAD:packages/db/prisma/migrations)" \
+    "GoGatewayUrl=production" "CanaryHttpApiId=${API_ID:?}"
   ```
 
-  **GitHub 资料后台同步**。Web 的「同步」按钮由 API Lambda 发任务到 SQS，处理 Lambda 拉取 GitHub 最新资料并更新 PostgreSQL。入队后可刷新查看「最后同步」。未配置队列的环境使用即时同步。
+  **API Lambda 灰度发布**。SAM 为 API Lambda 发布新版本并维护 `live` 别名。CodeDeploy 使用 `Canary10Percent5Minutes`，让新版本先接收 10% 的流量，观察 5 分钟。Lambda 执行错误或 HTTP API 5xx 告警触发时回滚，否则切换到 100% 新版本。Go 网关有自己的镜像发布和回退流程，见 [生产 Go 网关说明](docs/go-gateway-production.md)。
+
+  **GitHub 资料后台同步**。Web 的「同步」按钮由 API Lambda 发任务到 SQS，处理 Lambda 拉取 GitHub 最新资料并更新对应账号在 PostgreSQL 中的记录。入队后可刷新查看「最后同步」。未配置队列的环境使用即时同步。
 
   - 首次启用时，先使用 `infra/ci/template.yaml` 更新 `zyk-aws-admin-ci`，保留当前栈参数，再发布应用栈。队列和处理 Lambda 由应用栈创建。
   - 任务经过最多 5 次接收仍未处理成功时，SQS 将其转入 `zyk-aws-admin-api-github-sync-dlq`。在处理 Lambda 的日志组 `/aws/lambda/zyk-aws-admin-api-github-sync-worker` 按 SQS `messageId` 查失败原因。
@@ -121,14 +191,14 @@ PR 涉及应用代码、共享依赖或工作流时，会构建完整预览并�
   - 修改应用密钥后要重新部署并把 `SecretRevision` 加 1（`sam deploy --parameter-overrides SecretRevision=2`），否则 CloudFormation 不会重新读取，函数还在用旧值。
   - 输出 `ApiEndpoint` 是接口地址（写在 `apps/web/wrangler.jsonc` 的 `BACKEND_URL`），`WorkerUserName` 是 Worker 签名用的 IAM 用户（只能调用这个接口）。本地测试可以用 curl 自带的签名：`curl --aws-sigv4 "aws:amz:us-east-2:execute-api" --user "$AWS_ACCESS_KEY_ID:$AWS_SECRET_ACCESS_KEY" <ApiEndpoint>/`，返回 `OK`。
   - **数据库迁移**：部署时 CloudFormation 先调用迁移函数（自定义资源 `Migrations`），迁移成功才更新 API 函数；迁移失败整个部署回滚，线上继续跑旧代码。`MigrationsHash`（迁移目录的 git 树哈希）变了才会触发迁移。迁移函数（`apps/server/src/migrate-lambda.ts`）在 VPC 里，用 `packages/db/src/migrate.ts` 执行，和 `prisma migrate deploy` 兼容：同一张 `_prisma_migrations` 表、同样的校验和，`migrate.test.ts` 对照真正的 Prisma 验证，升级 Prisma 后要能通过。已上线的迁移文件不能再改（校验和不一致会报错停下）；某个迁移失败后要先修复数据库并用 `prisma migrate resolve` 标记，才能继续部署。手动补跑：`aws lambda invoke --function-name <输出 MigrateFunctionName> out.json`。
-- **后端 CI**（`infra/ci/template.yaml`，栈名 `zyk-aws-admin-ci`，本地手动部署）：账户的 SCP 禁止创建 OIDC 身份提供商，GitHub Actions 只能用长期访问密钥，所以权限分三层：
+- **后端 CI**（`infra/ci/template.yaml`，栈名 `zyk-aws-admin-ci`，本地手动部署）：当前 GitHub Actions 工作流使用专用 IAM 访问密钥，部署权限分三层：
   - 部署用户 `DeployUser`：密钥存在 GitHub `production` 环境（只允许 main 分支）的 secrets `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`。它只能对应用栈生成和执行变更集、往代码包桶上传，以及把服务角色交给 CloudFormation。
   - CloudFormation 服务角色 `CloudFormationRole`（`production` 环境变量 `AWS_CFN_ROLE_ARN`）：真正创建应用栈资源，限定在应用栈的资源类型和名称前缀；CI 部署过一次后，应用栈会记住这个角色，之后本地部署也用它。
-  - 权限边界 `AppBoundary`：服务角色只能创建或修改挂了它的 IAM 角色和用户，应用栈里的角色和用户都挂着它。部署密钥泄露时，攻击者能做的事超不出这个边界（写日志、Lambda 在 VPC 里建网卡、调用 API）。
-  - 工作流：Biome、类型检查、测试（PostgreSQL 18 容器）→ 打包两个函数 → `sam deploy --config-env ci --role-arn ...` → 经 `admin.izyk.online` 冒烟测试。基础栈和 CI 栈不进 CI。
+  - 权限边界 `AppBoundary`：服务角色创建或修改的应用 IAM 角色和用户必须挂此边界，限制应用身份可使用的权限。
+  - 工作流：Biome、类型检查、测试（PostgreSQL 18 容器）→ 打包 API、迁移和同步处理函数 → `sam deploy --config-env ci --role-arn ...` → 经 `admin.izyk.online` 冒烟测试。基础栈和 CI 栈手动部署。
   - PR 检查（`.github/workflows/pr-check.yml`）：每个提到 main 的 PR 都跑一遍同样的 Biome、全部包的类型检查和测试，问题在合并前暴露。用 `pull_request` 事件，只有只读令牌、拿不到密钥。
   - 换部署密钥：`aws iam create-access-key --user-name <输出 DeployUserName>`，用管道把两个值分别写进 `gh secret set AWS_ACCESS_KEY_ID --env production` 和 `gh secret set AWS_SECRET_ACCESS_KEY --env production`（做法和下文 Worker 密钥一样），再删掉旧密钥。
-- **巡检与告警**（`infra/monitoring/template.yaml`，栈名 `zyk-aws-admin-monitoring`，本地手动部署）：CloudWatch Synthetics 巡检每 5 分钟从公网经 Cloudflare 访问一次网站，三步依次检查登录页、`/trpc/healthCheck` 和 `/trpc/readiness`（数据库 `SELECT 1` + Go 网关 `/ready`）。连续两次（10 分钟）失败就发邮件告警，恢复时再发一封。每次运行 $0.0012，约 $10/月。
+- **巡检与告警**（`infra/monitoring/template.yaml`，栈名 `zyk-aws-admin-monitoring`，本地手动部署）：CloudWatch Synthetics 巡检每 5 分钟从公网经 Cloudflare 访问一次网站，三步依次检查登录页、`/trpc/healthCheck` 和 `/trpc/readiness`（数据库 `SELECT 1` + Go 网关 `/ready`）。连续两次失败时向 SNS 发送告警，恢复时发送恢复通知。
   - 同一个栈还有数据库连接数告警（`zyk-aws-admin-monitoring-db-connections-high`）：连接数超过 40（应用大约 60 个就会用完）持续 2 分钟就发邮件。
   - 部署（仓库是公开的，告警邮箱不写进仓库，部署时传入）：
 
@@ -142,12 +212,13 @@ PR 涉及应用代码、共享依赖或工作流时，会构建完整预览并�
   - 巡检失败时：到 CloudWatch 控制台 → Synthetics → `zyk-admin-site` 看每次运行的报告，里面能看到是哪一步失败、返回的状态码和响应头。`readiness` 失败对外只返回 503，具体原因在 API Lambda 的日志里搜「就绪检查失败」。
   - 巡检请求的 User-Agent 是 `zyk-aws-admin-canary/1.0`，方便在日志里认出巡检流量。User-Agent 谁都能伪造，所以 Cloudflare WAF 按密钥请求头 `x-canary-token` 放行巡检：密钥是这个栈生成的 Secrets Manager 密钥 `zyk-aws-admin/canary-token`，巡检运行时读取；报告不记录请求头，日志里这个头打码。Worker 不转发这个头，AWS 后端看不到。
   - 输出 `AlertTopicArn` 已导出，其他栈的告警也可以发到这个主题。
-- **AWS WAF**（`infra/waf/template.yaml`，栈名 `zyk-aws-admin-waf`，本地手动部署）：一个 Web ACL 同时挂在 Go 网关的生产和预览两个内网 ALB 上。AWS WAF 不支持 HTTP API，公网入口的防护交给 Cloudflare WAF。规则依次是：
+  - **Slack 通知**。CloudWatch 告警发布到 SNS 后，由 Amazon Q Developer 的 Slack 频道配置转发。先在 AWS 控制台授权 Slack 工作区，再用 [Slack 通知模板](infra/monitoring/slack.yaml) 部署频道配置，传入 `SlackWorkspaceId` 和 `SlackChannelId`。该配置复用监控栈的 SNS 主题，现有邮件订阅可并行接收。
+- **AWS WAF**（`infra/waf/template.yaml`，栈名 `zyk-aws-admin-waf`，本地手动部署）：一个 Web ACL 同时挂在 Go 网关的生产和预览两个内网 ALB 上。公网入口的防护由 Cloudflare WAF 提供。规则如下。
   1. 业务黑名单 IP 集合（IPv4、IPv6 各一个），始终拦截；
   2. 按用户 IP 限流，默认 5 分钟 300 次；
   3. AWS 托管规则：Core Rule Set（OWASP Top 10）、Known Bad Inputs、SQL 注入。
 
-  Lambda 调 Go 网关时把用户真实 IP 放在 `X-Client-IP` 请求头里（来自 Worker 写入的 `x-client-ip`，见 `apps/server/src/context.ts`），黑名单和限流都按这个头识别用户。被拦截时 ALB 返回 403，Go 客户端转成 `FORBIDDEN` / `REQUEST_BLOCKED`，前端提示「请求被安全策略拦截」。约 $10/月。
+  Lambda 调 Go 网关时把用户真实 IP 放在 `X-Client-IP` 请求头里（来自 Worker 写入的 `x-client-ip`，见 `apps/server/src/context.ts`），黑名单和限流都按这个头识别用户。被拦截时 ALB 返回 403，Go 客户端转成 `FORBIDDEN` / `REQUEST_BLOCKED`，前端提示「请求被安全策略拦截」。
   - 部署（`RuleAction=Count` 只记录不拦截，确认没有误判后改成 `Block` 再部署一次）：
 
     ```bash
@@ -189,12 +260,12 @@ PR 涉及应用代码、共享依赖或工作流时，会构建完整预览并�
     之后 WAF 黑名单 IP 集合里会出现 `203.0.113.250/32`，Scheduler 分组 `zyk-aws-admin-blocklist` 里有一个解封任务，告警邮箱收到一封邮件；3 分钟后 IP 被移出集合，任务自动删除。
   - 两个告警，出错就发邮件到监控栈的告警主题：黑名单 Lambda 出错（`zyk-aws-admin-security-blocklist-function-errors`）、EventBridge 投递失败（`zyk-aws-admin-security-event-delivery-failed`）。这两处坏了，应用层拦截照常，但 WAF 那层会悄悄失效。
 - **运维安全看板**（`infra/dashboard/template.yaml`，栈名 `zyk-aws-admin-dashboard`，本地手动部署，`cd infra/dashboard && sam deploy`）：CloudWatch 仪表盘 `zyk-aws-admin-ops`，从上到下是告警状态和巡检、HTTP API 和 API Lambda（并发数画了预留并发上限的红线）、Go 网关的 ALB 和 ECS、RDS、AWS WAF 和业务黑名单，最后是 Cloudflare 控制台的链接（Cloudflare 的数据不在 AWS）。
-  - 只读别的栈的指标和日志，不改任何资源；要在监控栈、安全栈之后部署（告警状态面板引用它们的告警）。
+  - 在 AWS CloudWatch 控制台查看看板。仪表盘读取其他栈的指标和日志，请在监控栈、安全栈之后部署。
   - 函数名、ALB、数据库这些由 CloudFormation 生成的名字写在模板参数的默认值里，对应的栈重建后要更新。
   - WAF 日志里的 `httpRequest.clientIp` 是 API Lambda 在 VPC 里的内网地址，真实用户 IP 要从 `X-Client-IP` 请求头里取，看板的日志查询就是这么做的。
 - 模板里会上传到 AWS 的文字（栈说明、参数说明、输出说明、资源 `Metadata`）用英文，中文在 CloudFormation 里会变成 `???`；中文说明写在 `#` 注释里。
-- **Worker 转发**：`apps/web/worker.ts` 是 Worker 的自定义入口，`/api/auth/*` 和 `/trpc/*` 由 `src/lib/backend-proxy.ts` 签名（SigV4）后转发给 `BACKEND_URL`，其他路径交给 OpenNext 生成的 Next.js。服务端渲染检查登录（`src/lib/require-session.ts`）也直接签名调用后端，不请求自己的域名；本地 `next dev` 不经过这些，仍直连 `NEXT_PUBLIC_SERVER_URL`。
-  - 只转发 `accept`、`content-type`、`cookie`、`origin`、`user-agent` 五个请求头，`x-client-ip` 总是用 Cloudflare 的 `CF-Connecting-IP` 覆盖（后端登录限流按它计数）。
+- **Worker 转发**：`apps/web/worker.ts` 是 Worker 的自定义入口，`/api/auth/*` 和 `/trpc/*` 由 `src/lib/backend-proxy.ts` 签名（SigV4）后转发给 `BACKEND_URL`，其他路径交给 OpenNext 生成的 Next.js。服务端渲染检查登录（`src/lib/require-session.ts`）也直接签名调用后端，本地 `next dev` 直连 `NEXT_PUBLIC_SERVER_URL`。
+  - 转发的客户端请求头为 `accept`、`content-type`、`cookie`、`expo-origin`、`origin` 和 `user-agent`。Worker 用 Cloudflare 的 `CF-Connecting-IP` 设置 `x-client-ip`，供后端登录限流使用。预览 Worker 还会按部署配置写入 `X-Preview-Id`。
   - 签名用的访问密钥是 Worker secrets `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`，部署时不会被覆盖。生成或更换（先在 `apps/web` 下 `npx wrangler login`；`<用户名>` 是应用栈输出 `WorkerUserName`）：
 
     ```bash
@@ -208,127 +279,99 @@ PR 涉及应用代码、共享依赖或工作流时，会构建完整预览并�
   - 本地构建（`pnpm -F web run cf:build`）要能访问 Google Fonts，开着代理时设 `HTTPS_PROXY`。
 - 页面和接口使用同一个域名，所以登录 Cookie 是 `SameSite=Lax`。
 
-## Getting Started
+## 移动端发布与下载
 
-First, install the dependencies:
+| 渠道 | 构建与发布流程 |
+| --- | --- |
+| Android 官网 APK | 用 EAS 的 `apk-release` 构建签名 APK，使用 `infra/android-release/publish.sh` 校验签名、版本和文件内容，再上传私有 S3 桶并通过 CloudFront 分发。Web 下载页链接到由 CloudFront 提供的稳定下载入口。 |
+| Google Play | 用 EAS 的 `store-release` 构建 Android App Bundle（AAB），经 Play Console 上传和审核。 |
+| iOS | 用 EAS 的 `store-release` 构建签名的 iOS 安装包，经 App Store Connect 分发到 TestFlight 或提交 App Store 审核。iOS 构建读取 `apps/native/app.json` 中的 `ITSAppUsesNonExemptEncryption` 字段。 |
+| 鸿蒙 | 用 DevEco Studio 或华为命令行工具构建，输出调试 HAP 或发布 App Pack（`.app`）。发布包完成签名后通过 AppGallery Connect 提交。 |
 
-```bash
-pnpm install
-```
+Android 官网分发命令见 [APK 下载发布](docs/android.md#android-apk-下载发布)。隐私政策、账号删除链接、应用截图和审核账号填写说明见 [商店送审材料](docs/store-release/README.md)。鸿蒙构建、签名和送审步骤见 [鸿蒙工程说明](apps/harmony/README.md)。iOS 和鸿蒙取得对外分发链接后，在 [`/download` 页面配置](apps/web/src/app/download/page.tsx) 填入对应链接。
 
-## Database Setup
+## 本地开发
 
-Generate the Prisma client before development, typechecking, or building, including in CI and deployment builds. Run this again after changing the Prisma schema:
+### 安装与启动
 
-```bash
-pnpm run db:generate
-```
+1. 准备开发用 PostgreSQL 数据库、Node.js 和 `package.json` 指定的 pnpm 版本。在仓库根目录运行 `pnpm install`。
+2. 按下文「环境配置」填写 `apps/server/.env`、`apps/web/.env` 和所需的移动端配置。
+3. 在开发库应用现有迁移并启动项目。
 
-This project uses PostgreSQL with Prisma.
+   ```bash
+   pnpm run db:generate
+   pnpm -F @zyk-aws-admin/db run db:migrate:deploy
+   pnpm run dev
+   ```
 
-1. Make sure you have a PostgreSQL database set up.
-2. Update your `apps/server/.env` file with your PostgreSQL connection details. Optionally set `GITHUB_TOKEN` (a token with no scopes is enough, it only reads public profiles); without it GitHub limits search to 10 requests per minute and profile lookups to 60 per hour. The token is only used by the server.
+Web 默认在 `http://localhost:3001`，Hono API 在 `http://localhost:3000`。仅开发 Web 时，可在两个终端分别运行 `pnpm run dev:server` 和 `pnpm run dev:web`。开发、类型检查和构建（含 CI）前均需生成 Prisma Client。修改 Prisma 模型后重新运行 `pnpm run db:generate`，并用 `pnpm run db:migrate` 为开发库创建迁移。需要快速同步开发库时可用 `pnpm run db:push`。
 
-3. Apply the migrations to your database:
+### 移动端和 Go 网关
 
-```bash
-pnpm -F @zyk-aws-admin/db run db:migrate:deploy
-```
+- Android 和 iOS 可从仓库根目录运行 `pnpm -F native run android` 或 `pnpm -F native run ios`，构建并启动原生应用。模拟器的 API 地址和端口转发见 [Android 本地运行](docs/android.md#本地运行)，设备配置见 [Expo 开发构建](https://docs.expo.dev/develop/development-builds/introduction/)。
+- 鸿蒙可在 DevEco Studio 打开 `apps/harmony`，也可用 `hvigorw assembleHap --mode module -p product=default -p buildMode=debug --no-daemon` 构建。应用默认使用生产入口，预览验证时按 [鸿蒙工程说明](apps/harmony/README.md#本地构建) 配置对应的 HTTPS 地址。
+- Go 网关可独立运行。为 Go 准备本地 PostgreSQL 库并执行 [`apps/go-gateway/migrations/`](apps/go-gateway/migrations) 下的迁移，在 Go 进程环境中为 `DATABASE_URL` 设置该库的连接串。从 `apps/go-gateway` 执行 `go run .`，用 `http://localhost:8080/ready` 检查就绪状态。需要通过本地 Hono 调用时，在 `apps/server/.env` 增加 `GO_GATEWAY_URL=http://localhost:8080`。
 
-During development you can also use `pnpm run db:migrate` (create and apply a new migration after changing the schema) or `pnpm run db:push`.
+## 界面定制
 
-Then, run the development server:
+Web 使用 `packages/ui` 提供的 shadcn/ui 组件与样式。
 
-```bash
-pnpm run dev
-```
+- 在 `packages/ui/src/styles/globals.css` 修改设计变量和全局样式。
+- 在 `packages/ui/src/components/` 修改共享组件。
+- 在 `packages/ui/components.json` 或 `apps/web/components.json` 调整 shadcn 的路径别名和样式配置。
 
-Open [http://localhost:3001](http://localhost:3001) in your browser to see the web application.
-From `apps/native`, run the `ios` script for iOS or the `android` script for Android to build and launch the app. See [Expo development builds](https://docs.expo.dev/develop/development-builds/introduction/) for device setup.
-The API is running at [http://localhost:3000](http://localhost:3000).
-
-## UI Customization
-
-React web apps in this stack share shadcn/ui primitives through `packages/ui`.
-
-- Change design tokens and global styles in `packages/ui/src/styles/globals.css`
-- Update shared primitives in `packages/ui/src/components/*`
-- Adjust shadcn aliases or style config in `packages/ui/components.json` and `apps/web/components.json`
-
-### Add more shared components
-
-Run this from the project root to add more primitives to the shared UI package:
+在仓库根目录执行以下命令可添加共享组件。仅供 Web 应用使用的组件在 `apps/web` 下添加。
 
 ```bash
 npx shadcn@latest add accordion dialog popover sheet table -c packages/ui
 ```
 
-Import shared components like this:
+共享组件的导入方式如下。
 
 ```tsx
 import { Button } from "@zyk-aws-admin/ui/components/button";
 ```
 
-### Add app-specific blocks
+## 环境配置
 
-If you want to add app-specific blocks instead of shared primitives, run the shadcn CLI from `apps/web`.
+| 配置文件 | 开发环境所需变量 |
+| --- | --- |
+| `apps/server/.env` | `DATABASE_URL`、`BETTER_AUTH_SECRET`（至少 32 个字符）、`BETTER_AUTH_URL`（本地为 `http://localhost:3000`）、`CORS_ORIGIN`（本地为 `http://localhost:3001`）。可选的 `GITHUB_TOKEN` 只在服务端用于查询公开资料，未配置时受 GitHub 未认证额度限制。 |
+| `apps/web/.env` | `NEXT_PUBLIC_SERVER_URL`，本地通常为 `http://localhost:3000`。 |
+| `apps/native/.env` | `EXPO_PUBLIC_SERVER_URL`，填写模拟器或真机可以访问的 API 地址。 |
 
-## Environment Configuration
+每个应用用 `.env.schema` 声明变量。安装依赖时，Varlock 生成对应的 `src/env.ts`，修改声明后执行 `pnpm run env:generate`。提交变量声明，密钥放在 Git 忽略的 `.env` 或部署平台的密钥配置中。应用使用生成的 `ENV`，共享数据库与认证包从应用接收配置或初始化好的实例。 [Varlock 多包仓库说明](https://varlock.dev/guides/monorepos/)
 
-Each app owns its environment schema in `.env.schema`. Varlock generates `src/env.ts` during installation; run `pnpm run env:generate` after changing a schema. Commit schemas, and keep secrets in ignored env files or your deployment platform.
+`bunfig.toml` 关闭 Bun 自动加载 `.env`。本地应用由框架集成或服务端入口加载 Varlock。运行依赖 Varlock 的独立 Node 或 Bun 命令时，应从对应应用目录执行。`env:generate` 只生成 TypeScript 文件，实际环境值在运行时加载。生产 Lambda 由部署模板注入环境变量，并使用 Zod 校验。
 
-Import the generated `ENV` accessor in application code. Shared database and auth packages receive configuration or initialized clients from the application. See [Varlock's monorepo guide](https://varlock.dev/guides/monorepos/).
+## 代码检查与测试
 
-Bun's automatic env loading is disabled in `bunfig.toml`; the framework integration or server bootstrap loads Varlock. Node deployments must include Varlock and its dependencies alongside the app schema.
-
-Run standalone Node/Bun tools that use Varlock from the owning app directory so they load that app's schema and env files. `env:generate` only generates TypeScript files; it does not initialize environment values in a subsequent command.
-
-## Git Hooks and Formatting
-
-- Run checks: `pnpm run check`
-
-## Testing
+使用 Biome 和 Ultracite 检查代码格式及质量。
 
 ```bash
+pnpm run check
+pnpm run check-types
 pnpm run test
 ```
 
-Runs Vitest in `packages/api` and `packages/auth`. The tests need the PostgreSQL server from `DATABASE_URL`; each package creates and migrates its own `*_test` database and never touches the development database.
+`packages/api`、`packages/auth` 和 `packages/db` 使用 Vitest。需要 PostgreSQL 的测试根据 `DATABASE_URL` 在同一实例上创建各自的 `*_test` 数据库并应用迁移。`apps/native` 使用 Node.js 测试运行器检查会话状态。Go 网关在 `apps/go-gateway` 下执行 `go test ./...`，鸿蒙使用 DevEco 或 Hvigor 构建验证。
 
-## Project Structure
+## 常用命令
 
-```
-zyk-aws-admin/
-├── apps/
-│   ├── web/         # Frontend application (Next.js)
-│   ├── native/      # Mobile application (React Native, Expo)
-│   └── server/      # Backend API (Hono, TRPC)
-├── packages/
-│   ├── ui/          # Shared shadcn/ui components and styles
-│   ├── api/         # API layer / business logic (tRPC routers, GitHub client, error codes)
-│   ├── auth/        # Authentication configuration & logic
-│   └── db/          # Database schema & queries
-├── docs/            # PRD
-└── specs/           # Requirements, designs and task lists per feature
-```
+| 命令 | 用途 |
+| --- | --- |
+| `pnpm run dev` | 并行启动配置了 `dev` 脚本的应用。 |
+| `pnpm run dev:web` / `pnpm run dev:server` / `pnpm run dev:native` | 单独启动 Web、后端或 Expo 开发服务。 |
+| `pnpm run build` | 构建配置了 `build` 脚本的工作区项目。 |
+| `pnpm run check` / `pnpm run fix` | 检查格式及代码质量，或自动修复可修复的问题。 |
+| `pnpm run check-types` / `pnpm run test` | 检查 TypeScript 类型，或运行项目测试。 |
+| `pnpm run db:generate` | 生成 Prisma Client。 |
+| `pnpm run db:migrate` / `pnpm run db:push` | 为开发库创建并应用迁移，或直接同步模型。 |
+| `pnpm -F @zyk-aws-admin/db run db:migrate:deploy` | 应用已有的迁移。 |
+| `pnpm run db:studio` | 打开 Prisma Studio，查看本地配置连接的数据库。 |
+| `pnpm run env:generate` | 根据 `.env.schema` 重新生成环境变量类型。 |
+| `pnpm run auth:generate` | 根据 Better Auth 配置重新生成认证模型。 |
 
-## Available Scripts
+### 生成 Better Auth 数据模型
 
-- `pnpm run dev`: Start all applications in development mode
-- `pnpm run build`: Build all applications
-- `pnpm run dev:web`: Start only the web application
-- `pnpm run dev:server`: Start only the server
-- `pnpm run check-types`: Check TypeScript types across all apps
-- `pnpm run dev:native`: Start the React Native/Expo development server
-- `pnpm run db:push`: Push schema changes to database
-- `pnpm run db:generate`: Generate database client/types
-- `pnpm run db:migrate`: Run database migrations
-- `pnpm -F @zyk-aws-admin/db run db:migrate:deploy`: Apply existing migrations without creating new ones
-- `pnpm run db:studio`: Open database studio UI
-- `pnpm run check`: Run Biome formatting and linting
-- `pnpm run fix`: Auto-fix formatting and lint issues
-- `pnpm run test`: Run the Vitest suites
-
-## Better Auth Schema Generation
-
-After changing auth plugins or schema options, run `pnpm run auth:generate` from the project root. The script runs the Better Auth CLI through `varlock run` from the owning app directory, loading the auth instance from `src/services.ts`. Review the schema changes, then use your ORM's migration workflow to apply them.
+调整认证插件或模型选项后，在仓库根目录执行 `pnpm run auth:generate`。脚本在 `apps/server` 目录中通过 Varlock 运行 Better Auth CLI，从 `src/services.ts` 加载认证实例。检查 `packages/db/prisma/schema/auth.prisma` 的变更，再生成 Prisma Client 并按需创建和应用迁移。
