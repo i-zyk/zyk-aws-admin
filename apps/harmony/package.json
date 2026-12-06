@@ -1,0 +1,12 @@
+{
+  "name": "harmony",
+  "private": true,
+  "peerDependencies": {
+    "@ohos/hvigor-ohos-plugin": "*"
+  },
+  "peerDependenciesMeta": {
+    "@ohos/hvigor-ohos-plugin": {
+      "optional": true
+    }
+  }
+}

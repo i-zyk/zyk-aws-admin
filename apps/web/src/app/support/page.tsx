@@ -51,7 +51,15 @@ export default function SupportPage() {
 
 	return (
 		<section className="mx-auto flex w-full max-w-lg flex-col gap-6 px-6 py-12 sm:py-16">
-			<h1 className="font-semibold text-3xl tracking-tight">联系 GitSpace</h1>
+			<header className="flex flex-col gap-3">
+				<Link
+					className="inline-flex min-h-11 items-center self-start rounded-sm font-medium text-primary text-sm underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2"
+					href="/"
+				>
+					返回首页
+				</Link>
+				<h1 className="font-semibold text-3xl tracking-tight">联系 GitSpace</h1>
+			</header>
 			{receipt ? (
 				<div className="flex flex-col gap-2" role="status">
 					<p>请求已收到。请保留请求编号，便于后续查询。</p>
