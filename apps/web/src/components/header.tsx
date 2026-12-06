@@ -6,6 +6,7 @@ import {
 	BookOpen,
 	ChevronRight,
 	CodeXml,
+	Download,
 	Search,
 	Users,
 } from "lucide-react";
@@ -19,6 +20,7 @@ import UserMenu from "./user-menu";
 const navigation = [
 	{ href: "/github-users", icon: Users, label: "用户名单" },
 	{ href: "/github-users/new", icon: Search, label: "发现用户" },
+	{ href: "/download", icon: Download, label: "下载 App" },
 ] as const;
 
 export default function AppShell({ children }: { children: ReactNode }) {
@@ -26,6 +28,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
 	if (
 		pathname === "/login" ||
 		pathname === "/account-deletion" ||
+		pathname === "/download" ||
 		pathname === "/privacy" ||
 		pathname === "/support"
 	) {
@@ -57,11 +60,11 @@ export default function AppShell({ children }: { children: ReactNode }) {
 				</p>
 				<nav
 					aria-label="主导航"
-					className="mt-5 flex gap-2 lg:mt-0 lg:flex-col"
+					className="mt-5 flex flex-wrap gap-2 lg:mt-0 lg:flex-col"
 				>
 					{navigation.map(({ href, label, icon: Icon }) => {
 						const active =
-							href === "/github-users/new" ? discovering : !discovering;
+							href === (discovering ? "/github-users/new" : "/github-users");
 						return (
 							<Link
 								aria-current={active ? "page" : undefined}

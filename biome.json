@@ -19,6 +19,7 @@
       "!**/dist-migrate",
       "!**/dist-sync-worker",
       "!**/.turbo",
+      "!apps/harmony/.hvigor/**/*.json",
       "!**/.nx",
       "!**/dev-dist",
       "!**/.zed",

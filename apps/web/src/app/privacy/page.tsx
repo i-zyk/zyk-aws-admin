@@ -11,6 +11,12 @@ export default function PrivacyPage() {
 	return (
 		<article className="mx-auto flex w-full max-w-2xl flex-col gap-8 px-6 py-12 sm:py-16">
 			<header className="flex flex-col gap-3">
+				<Link
+					className="inline-flex min-h-11 items-center self-start rounded-sm font-medium text-primary text-sm underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2"
+					href="/"
+				>
+					返回首页
+				</Link>
 				<h1 className="font-semibold text-3xl tracking-tight">
 					GitSpace 隐私政策
 				</h1>

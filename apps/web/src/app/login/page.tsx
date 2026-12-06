@@ -75,15 +75,23 @@ export default function LoginPage() {
 				</div>
 				<div className="flex flex-col items-center gap-2 text-muted-foreground text-xs">
 					<p>你的开发者人脉，从一次发现开始。</p>
-					<Link
-						className="underline underline-offset-4"
-						href="/account-deletion"
+					<nav
+						aria-label="公共链接"
+						className="flex flex-wrap justify-center gap-x-4 gap-y-2"
 					>
-						注销 GitSpace 账号
-					</Link>
-					<Link className="underline underline-offset-4" href="/privacy">
-						隐私政策
-					</Link>
+						<Link className="underline underline-offset-4" href="/download">
+							下载 App
+						</Link>
+						<Link
+							className="underline underline-offset-4"
+							href="/account-deletion"
+						>
+							注销 GitSpace 账号
+						</Link>
+						<Link className="underline underline-offset-4" href="/privacy">
+							隐私政策
+						</Link>
+					</nav>
 				</div>
 			</section>
 		</div>
