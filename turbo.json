@@ -60,7 +60,11 @@
     "VERCEL_URL",
     "_VARLOCK_ENV_KEY",
     "GO_GATEWAY_URL",
-    "GO_GATEWAY_PREVIEW_ID"
+    "GO_GATEWAY_PREVIEW_ID",
+    "OPS_AGENT_ORIGIN",
+    "OPS_AGENT_TOKEN",
+    "OPS_DEMO",
+    "OPS_OPERATOR_USER_IDS"
   ],
   "globalDependencies": [".env*", "apps/*/.env*", "packages/*/.env*"]
 }

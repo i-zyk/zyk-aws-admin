@@ -61,8 +61,14 @@ export function createApp(services: Services, { corsOrigin }: AppOptions) {
 	app.use(
 		"/trpc/*",
 		trpcServer({
-			createContext: (_opts, context) => createContext({ context, services }),
+			createContext: (_opts, context) =>
+				createContext({ context, corsOrigin, services }),
 			endpoint: "/trpc",
+			responseMeta: ({ paths }) => ({
+				headers: paths?.some((path) => path.startsWith("ops."))
+					? new Headers({ "Cache-Control": "private, no-store" })
+					: undefined,
+			}),
 			router: appRouter,
 		})
 	);
