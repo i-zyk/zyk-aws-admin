@@ -312,6 +312,19 @@ Web 默认在 `http://localhost:3001`，Hono API 在 `http://localhost:3000`。�
 - 鸿蒙可在 DevEco Studio 打开 `apps/harmony`，也可用 `hvigorw assembleHap --mode module -p product=default -p buildMode=debug --no-daemon` 构建。应用默认使用生产入口，预览验证时按 [鸿蒙工程说明](apps/harmony/README.md#本地构建) 配置对应的 HTTPS 地址。
 - Go 网关可独立运行。为 Go 准备本地 PostgreSQL 库并执行 [`apps/go-gateway/migrations/`](apps/go-gateway/migrations) 下的迁移，在 Go 进程环境中为 `DATABASE_URL` 设置该库的连接串。从 `apps/go-gateway` 执行 `go run .`，用 `http://localhost:8080/ready` 检查就绪状态。需要通过本地 Hono 调用时，在 `apps/server/.env` 增加 `GO_GATEWAY_URL=http://localhost:8080`。
 
+### 悬浮运维助手
+
+已登录的 GitSpace 工作台会按权限显示右下角的「运维助手」。小球打开聊天面板，支持服务检查、告警、工单草稿和 Jev 自然语言分流。GitSpace API 将请求转给独立的 Ops Agent，浏览器只使用现有登录会话。
+
+本地演示在 Ops Agent 环境与 `apps/server/.env` 使用相同的 `OPS_AGENT_TOKEN`（至少 32 字符），然后在 GitSpace API 配置：
+
+```dotenv
+OPS_AGENT_ORIGIN=http://127.0.0.1:4317
+OPS_DEMO=true
+```
+
+启动两边的服务，登录并打开 `/github-users`。输入框提交的原文交给 Jev 识别意图，演示模式只把查询结果换成模拟观测。快捷检查直接运行选定流程，无需 Jev 密钥。生产启用需要一套可从 GitSpace API 访问的 HTTPS Ops Agent、相同的服务令牌，以及 `OPS_OPERATOR_USER_IDS` 中列出的 Better Auth 用户 ID。生产使用运维白名单，Jev 与数据源凭据由 Ops Agent 自己加载。
+
 ## 界面定制
 
 Web 使用 `packages/ui` 提供的 shadcn/ui 组件与样式。

@@ -31,6 +31,9 @@ const lambdaEnvSchema = z.object({
 		z.string().regex(previewIdPattern).optional()
 	),
 	GO_GATEWAY_URL: optionalString.pipe(z.url().optional()),
+	OPS_AGENT_ORIGIN: optionalString.pipe(z.url().optional()),
+	OPS_AGENT_TOKEN: optionalString.pipe(z.string().min(32).optional()),
+	OPS_OPERATOR_USER_IDS: optionalString,
 	SECURITY_EVENT_BUS_NAME: optionalString.pipe(
 		z
 			.string()

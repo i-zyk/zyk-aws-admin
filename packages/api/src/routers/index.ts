@@ -2,11 +2,13 @@ import { protectedProcedure, publicProcedure, router } from "../index";
 import { checkReadiness } from "../readiness";
 import { githubUserRouter } from "./github-user";
 import { goGatewayRouter } from "./go-gateway";
+import { opsRouter } from "./ops";
 
 export const appRouter = router({
 	githubUser: githubUserRouter,
 	goGateway: goGatewayRouter,
 	healthCheck: publicProcedure.query(() => "OK"),
+	ops: opsRouter,
 	privateData: protectedProcedure.query(({ ctx }) => ({
 		message: "This is private",
 		user: ctx.session.user,

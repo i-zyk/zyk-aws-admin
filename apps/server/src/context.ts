@@ -6,12 +6,14 @@ import type { Services } from "./create-services";
 
 export interface CreateContextOptions {
 	context: HonoContext;
+	corsOrigin: string;
 	services: Services;
 }
 
 export async function createContext({
 	context,
-	services: { auth, db, enqueueGithubSync, github, goGateway },
+	corsOrigin,
+	services: { auth, db, enqueueGithubSync, github, goGateway, ops },
 }: CreateContextOptions): Promise<ApiContext> {
 	const { headers } = context.req.raw;
 	const session = await auth.api.getSession({ headers });
@@ -22,6 +24,8 @@ export async function createContext({
 		// 带上用户 IP，Go 网关前面的 AWS WAF 才能按用户限流、查黑名单。
 		// Worker 写入的 x-client-ip 客户端伪造不了（API Gateway 只接受 Worker 签名的请求），不是合法 IP 时不转发
 		goGateway: goGateway.withClientIp(clientIpFromHeaders(headers)),
+		ops,
+		opsTrustedOrigin: headers.get("origin") === new URL(corsOrigin).origin,
 		session,
 	};
 }

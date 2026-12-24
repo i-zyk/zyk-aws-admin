@@ -12,7 +12,8 @@
     "compile": "bun build --compile --no-compile-autoload-dotenv --minify --sourcemap --bytecode ./src/index.ts --outfile server",
     "dev": "tsx watch src/index.ts",
     "env:generate": "varlock codegen",
-    "start": "node dist/index.mjs"
+    "start": "node dist/index.mjs",
+    "test": "node --import tsx --test src/ops-agent.test.ts"
   },
   "dependencies": {
     "@aws-sdk/client-eventbridge": "^3.1183.0",

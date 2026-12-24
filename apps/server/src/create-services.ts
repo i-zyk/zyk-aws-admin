@@ -5,10 +5,14 @@ import { createPrismaClient } from "@zyk-aws-admin/db";
 import type { DatabaseConfig } from "@zyk-aws-admin/db/config";
 
 import { createGithubSyncPublisher } from "./github-sync-queue";
+import { createOpsAgent, type OpsAgentConfig } from "./ops-agent";
 import { createSecurityEventPublisher } from "./security-events";
 
 /** 本地 Node 服务和 Lambda 共用的配置；两边各自负责读取和校验 */
-export interface ServerConfig extends AuthConfig, DatabaseConfig {
+export interface ServerConfig
+	extends AuthConfig,
+		DatabaseConfig,
+		OpsAgentConfig {
 	/** 数据库连接空闲多少秒后由数据库断开，不传不限；Lambda 要设，见 PrismaClientOptions */
 	DATABASE_IDLE_SESSION_TIMEOUT_SECONDS?: number;
 	/** 数据库连接池上限，不传用 pg 默认值；Lambda 要设小，见 PrismaClientOptions */
@@ -24,7 +28,7 @@ export interface ServerConfig extends AuthConfig, DatabaseConfig {
 	SECURITY_EVENT_BUS_NAME?: string;
 }
 
-export function createServices(config: ServerConfig) {
+export function createServices(config: ServerConfig, localDevelopment = false) {
 	const db = createPrismaClient(config, {
 		idleSessionTimeoutSeconds: config.DATABASE_IDLE_SESSION_TIMEOUT_SECONDS,
 		maxConnections: config.DATABASE_POOL_MAX,
@@ -42,6 +46,7 @@ export function createServices(config: ServerConfig) {
 			baseUrl: config.GO_GATEWAY_URL,
 			previewId: config.GO_GATEWAY_PREVIEW_ID,
 		}),
+		ops: createOpsAgent(config, localDevelopment),
 	};
 }
 
